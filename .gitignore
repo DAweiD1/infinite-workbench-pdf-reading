@@ -1,0 +1,28 @@
+# macOS
+.DS_Store
+
+# 依赖
+node_modules/
+.pnpm-store/
+.pydeps/
+app/.pydeps/
+
+# 本地运行数据（含私人文件路径、缓存、Cookie、API Key）
+.data/
+.electron-data/
+app/.data/
+app/.electron-data/
+
+# 日志与构建产物
+*.log
+.cache/
+dist/
+out/
+
+# 不公开的内部文档（保留在本机，不提交）
+research/
+可行性分析.md
+
+# 其它本机目录
+.home/
+app/.home/

@@ -1,0 +1,147 @@
+# 大画布 PDF 阅读工作台
+
+**Freeform Workbench for PDF** — 在无限画布上平铺 PDF，划词、高亮、引用；提问时，AI 会「看一眼」当前画面再回答。
+
+![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+![Status: v0.1 alpha](https://img.shields.io/badge/status-v0.1%20alpha-orange.svg)
+![Electron 45](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white)
+![PDF.js 6.5](https://img.shields.io/badge/PDF.js-6.5-E44D26.svg)
+![Platform: macOS tested](https://img.shields.io/badge/platform-macOS%20%28tested%29-lightgrey.svg)
+
+---
+
+## English summary
+
+**Freeform Workbench for PDF** is an open-source desktop reading workspace. Lay PDFs out side by side on a full-screen canvas, select text to copy, highlight or cite, and ask an AI that looks at the current board **only when you send a message** — no screen-recording permission, no constant screenshots. It uses Electron 45 + PDF.js 6.5 and plain DOM (no UI framework), and works with any OpenAI-compatible endpoint (OpenAI, DeepSeek, Ollama, a proxy, …). macOS is tested; Windows and Linux should work but are untested. MIT licensed, v0.1 prototype — see the [roadmap](#项目规划与预期) below.
+
+---
+
+## 截图
+
+<p align="center">
+  <img src="assets/v0.1-smoke.png" alt="白板 + 双 PDF + 高亮 + 带截图的 AI 问答" width="900">
+  <br>
+  <sub>白板 + 双 PDF + 高亮 + 带截图的 AI 问答</sub>
+</p>
+
+<p align="center">
+  <img src="assets/v0.1-viewshot.jpg" alt="提问时真正发给模型的画面" width="760">
+  <br>
+  <sub>提问时真正发给模型的那张图：当前视口的离屏合成，不含聊天窗</sub>
+</p>
+
+<p align="center">
+  <img src="assets/architecture.png" alt="推荐架构图" width="860">
+</p>
+
+## v0.1 已实现
+
+- **全屏白板**：触控板捏合缩放整个画面（以指针为锚点），双指平移
+- **两块 PDF 卡片**：拖拽移动、拖角调大小、卡片内向下连续滚动直到最后一页
+- **划词**：选中文字 → 复制 / 黄绿粉三色高亮 / 作为引用放进对话（带文档名和页码）
+- **按需「看画面」**：发送问题时把当前视口离屏合成为一张图（约 160KB、长边 1536px）随问题发出；不需要录屏权限，不提问完全不截图
+- **AI 对话**：兼容 OpenAI 格式的任意服务，流式输出
+- **持久化**：画布位置、缩放、卡片布局、高亮都存在本机，下次打开自动恢复
+- **零框架**：原生 DOM + CSS 合成层，目标 Retina 屏 60–120fps
+
+完整的交互与性能细节见 [app/README.md](app/README.md)。
+
+## 快速运行
+
+需要 **Node.js ≥ 20**。
+
+```bash
+git clone https://github.com/DAweiD1/freeform-workbench-for-pdf.git
+cd freeform-workbench-for-pdf/app
+pnpm install        # 或 npm install，会下载 Electron 二进制（约 100MB）
+./run.command       # 也可以：pnpm start / npx electron .
+```
+
+- **macOS**：首次双击 `run.command` 若提示「无法打开」，在 Finder 里右键 → 打开，或先 `chmod +x run.command`。`run.command` 在缺少依赖时会自动安装，无需手动准备 Electron。
+- **Windows / Linux**：没有在真机上测试过。进 `app/` 后执行 `pnpm install && pnpm start` 即可；快捷键里的 ⌘ 对应 Ctrl。
+- 若环境里设置了 `ELECTRON_RUN_AS_NODE=1`，请先 `unset ELECTRON_RUN_AS_NODE`，否则 Electron 会以 Node 模式启动。
+
+## AI 设置
+
+点右上角 ⚙︎，填三样：
+
+- **Base URL**：例如 `https://api.deepseek.com/v1`、`https://api.openai.com/v1`、本地 `http://127.0.0.1:11434/v1`
+- **API Key**
+- **模型**：需要「附带当前画面」时请填支持图片输入的视觉模型；否则取消勾选「附带当前画面」即可只用文字
+
+密钥只存在本机 `localStorage`，不上传、不进仓库。
+
+## 隐私
+
+- 只在**你按下发送**时截取当前白板视口并随请求发给模型；不提问时完全不截图。
+- 不需要系统录屏权限（不做实时观察）。
+- 高亮和画布状态只存本机 `app/.data/board.json`（已加入 `.gitignore`）。
+
+## 项目规划与预期
+
+这个项目的目标是**自己每天愿意用的精读工作台**，而不是功能最多的白板：优先解决「两块 PDF 对照读、随时问 AI」这条主线上的真实摩擦，用每天读 3–5 篇文档的体验来决定下一个版本做什么。
+
+**非目标**：不做 PDF 正文编辑、不做云同步与账号体系、不做通用白板与绘图、不替代 Acrobat。
+
+### v0.1 — 可运行原型（当前）
+
+上面「已实现」列出的能力全部可用，重点验证了画布手感、PDF 渲染与「按需看一眼」这一条 AI 链路。
+
+### v0.2 — 让它每天可用（下一步，约 2–3 个月）
+
+- **接入 DSH**：用 `dsh --profile acp` 作为子进程走 ACP 协议，替换现在的直连 API（保留 OpenAI 兼容作为兜底）
+- **标注写回 / 导出**：sidecar JSON 始终是真源；新增扁平化导出与写回 PDF，并做 Acrobat / Preview / Edge / Chrome 兼容性矩阵
+- **画布增强**：卡片内页码指示、目录跳转、多页缩略图、跨卡片的引用跳转
+- **桌面化**：无边框全屏、全局快捷键，评估 macOS 壁纸层（只读态）
+
+### v0.3 — 多后端与检索
+
+- Codex / Claude Code / Gemini CLI 的 ACP / CLI 适配（官方只维护 DSH + OpenAI 兼容 + Codex 三条，其余交给社区）
+- 全文搜索与标注检索、翻译对照层、笔记卡片
+- 多显示器支持
+
+### v1.0 — 可分发
+
+- 跨平台打包、代码签名与公证、自动更新
+- 稳定的标注文件格式与迁移工具
+- 工具 / 插件 API，让 agent 能读写画布
+
+### 长期（可选）
+
+协作（CRDT）、移动端或网页版、webhook / MCP 工具生态。
+
+> 版本号在 v0.x 阶段允许破坏性变更（`board.json` 格式可能调整，届时会提供迁移）。路线图会随真实使用反馈调整，issue 里优先处理「每天用得到」的问题。
+
+## 目录结构
+
+```
+.
+├── app/                     Electron 应用
+│   ├── main.js              主进程：窗口、内置静态服务器、IPC、冒烟测试
+│   ├── preload.js           contextBridge 暴露的有限 API
+│   ├── renderer/            画布引擎、PDF 卡片、选区/高亮、对话、离屏合成
+│   ├── samples/             两份对照示例文档（英文原版 + 中文翻译）
+│   ├── tools/               示例 PDF 生成脚本、本地 mock 模型
+│   └── README.md            交互、快捷键、性能与已知限制
+├── assets/                  架构图与运行截图
+├── THIRD_PARTY_NOTICES.md   第三方组件许可（Electron / Chromium / PDF.js）
+├── LICENSE                  MIT
+└── README.md
+```
+
+## 开发 / 自测
+
+```bash
+cd app
+node tools/mock-llm.js &                         # 本地 mock 模型（带截图请求验证）
+node node_modules/electron/cli.js . --smoke      # 冒烟：开两块示例 PDF、加高亮、发带截图提问
+# 截图输出到 ../assets/v0.1-smoke.png 与 ../assets/v0.1-viewshot.jpg
+```
+
+示例 PDF 可重新生成：`python3 tools/make_samples.py`（需要 `reportlab`）。
+
+## 许可
+
+本项目以 **MIT License** 发布，全文见 [LICENSE](LICENSE)。运行与分发时包含的 Electron、Chromium、PDF.js 等第三方组件，其版权与许可声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+本项目与 LiquidText、Heptabase、Apple 等公司及其产品无任何关联。

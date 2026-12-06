@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' http: https:; font-src 'self' data:;">
+  <title>大画布 PDF 工作台 v0.1</title>
+  <link rel="stylesheet" href="/renderer/styles.css">
+</head>
+<body>
+  <div id="viewport">
+    <div id="world"><div id="grid-plane"></div></div>
+
+    <header id="topbar">
+      <div class="brand">
+        <span class="logo">▦</span>
+        <span>大画布 · PDF 工作台</span>
+        <span class="ver">v0.1</span>
+      </div>
+      <div class="actions">
+        <button id="btn-open" class="primary">打开 PDF</button>
+        <button id="btn-fit">适应窗口</button>
+        <button id="btn-chat">AI 对话</button>
+      </div>
+      <button id="gesture-pill" title="手势模式">手势：画布</button>
+      <div class="zoom">
+        <button id="btn-zoom-out" title="缩小">−</button>
+        <span id="zoom-label">100%</span>
+        <button id="btn-zoom-in" title="放大">＋</button>
+        <button id="btn-settings" title="AI 设置">⚙︎</button>
+      </div>
+    </header>
+
+    <div id="hint">把 PDF 拖进来 · 双指捏合缩放 · 双指滑动平移画面 · 指针移到任意 PDF 上即可滚动/捏合缩放 · 拖角调大小 · 选中文字可高亮/引用</div>
+    <div id="toast" hidden></div>
+  </div>
+
+  <aside id="chat">
+    <div class="chat-head">
+      <div>
+        <div class="chat-title">AI 阅读助手</div>
+        <div class="chat-sub">提问时会把当前画面和你引用的文字一起发过去</div>
+      </div>
+      <button id="btn-chat-close" title="收起">×</button>
+    </div>
+    <div id="messages">
+      <div class="empty-state">
+        <div class="empty-icon">✦</div>
+        <p>在 PDF 里选中一段文字，点「引用」，再问我想知道什么。</p>
+        <p class="empty-sub">不提问时，AI 不会看你的画面。</p>
+      </div>
+    </div>
+    <div id="quote-bar" hidden></div>
+    <div class="composer">
+      <textarea id="prompt" rows="2" placeholder="基于引用的内容提问…（Enter 发送，Shift+Enter 换行）"></textarea>
+      <div class="composer-row">
+        <label class="attach"><input type="checkbox" id="attach-image" checked> 附带当前画面</label>
+        <button id="btn-send">发送</button>
+      </div>
+    </div>
+  </aside>
+
+  <div id="sel-toolbar" hidden>
+    <button class="sw" data-color="#ffe45c" title="黄色高亮" style="--c:#ffe45c"></button>
+    <button class="sw" data-color="#a8e6a3" title="绿色高亮" style="--c:#a8e6a3"></button>
+    <button class="sw" data-color="#ffb3c7" title="粉色高亮" style="--c:#ffb3c7"></button>
+    <span class="sep"></span>
+    <button data-action="quote">引用</button>
+    <button data-action="copy">复制</button>
+  </div>
+
+  <div id="settings" hidden>
+    <div class="modal">
+      <h2>AI 设置</h2>
+      <p class="modal-sub">兼容 OpenAI 格式的任意服务（OpenAI、DeepSeek、中转站、本地 Ollama 等）。密钥只存在本机。</p>
+      <label>Base URL<input id="set-base" placeholder="https://api.deepseek.com/v1"></label>
+      <label>API Key<input id="set-key" type="password" placeholder="sk-…"></label>
+      <label>模型<input id="set-model" placeholder="deepseek-chat（需支持图片输入时填视觉模型）"></label>
+      <div class="keys">
+        <div class="keys-head">
+          <span>手势快捷键</span>
+          <button id="keys-reset">恢复默认</button>
+        </div>
+        <div class="key-row">
+          <span>按住 → 临时改用画布手势</span>
+          <button id="key-hold" class="rec">空格</button>
+        </div>
+        <div class="key-row">
+          <span>按一下 → 切换画布 / PDF 手势</span>
+          <button id="key-toggle" class="rec">C</button>
+        </div>
+        <p class="keys-tip">点击右侧按键后，按下你想用的键即可（Esc 取消）。</p>
+      </div>
+      <div class="diag">
+        <div class="diag-head">
+          <span>性能诊断</span>
+          <button id="btn-diag">运行自检（约 3 秒）</button>
+        </div>
+        <pre id="diag-output">点击自检，检查当前机器上的平移/缩放帧率与 GPU 加速状态。</pre>
+      </div>
+      <div class="modal-actions">
+        <button id="set-cancel">取消</button>
+        <button id="set-save" class="primary">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    window.__boot = 'inline-ok';
+    window.addEventListener('error', function (e) {
+      window.__bootError = String(e.message || e.error);
+    }, true);
+    window.addEventListener('unhandledrejection', function (e) {
+      window.__bootError = String(e.reason);
+    });
+  </script>
+  <script type="module" src="/renderer/app.js"></script>
+</body>
+</html>

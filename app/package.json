@@ -1,0 +1,30 @@
+{
+  "name": "canvas-pdf-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "description": "大画布 PDF 阅读工作台 v0.1：全屏画布平铺 PDF，划词高亮、引用，按需让 AI「看一眼」当前画面",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "smoke": "electron . --smoke"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DAweiD1/freeform-workbench-for-pdf.git"
+  },
+  "author": "DAweiD1",
+  "license": "MIT",
+  "homepage": "https://github.com/DAweiD1/freeform-workbench-for-pdf#readme",
+  "bugs": {
+    "url": "https://github.com/DAweiD1/freeform-workbench-for-pdf/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^6.5.438"
+  }
+}
