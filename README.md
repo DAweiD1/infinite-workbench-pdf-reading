@@ -12,7 +12,7 @@
 
 ## English summary
 
-**Freeform Workbench for PDF** is an open-source desktop reading workspace. Lay PDFs out side by side on a full-screen canvas, select text to copy, highlight or cite, and ask an AI that looks at the current board **only when you send a message** — no screen-recording permission, no constant screenshots. It uses Electron 45 + PDF.js 6.5 and plain DOM (no UI framework), and works with any OpenAI-compatible endpoint (OpenAI, DeepSeek, Ollama, a proxy, …). macOS is tested; Windows and Linux should work but are untested. MIT licensed, v0.1 prototype — see the [roadmap](#项目规划与预期) below.
+**Freeform Workbench for PDF** is an open-source desktop reading workspace. Open PDFs in browser-style tabs, lay several out side by side on a full-screen canvas, select text to copy, highlight or cite, and ask an AI that looks at the current tab **only when you send a message** — no screen-recording permission, no constant screenshots. It uses Electron 45 + PDF.js 6.5 and plain DOM (no UI framework), and works with any OpenAI-compatible endpoint (OpenAI, DeepSeek, Ollama, a proxy, …). macOS is tested; Windows and Linux should work but are untested. MIT licensed, v0.1 prototype — see the [roadmap](#项目规划与预期) below.
 
 ---
 
@@ -36,12 +36,14 @@
 
 ## v0.1 已实现
 
+- **浏览器式多标签页**：一份 PDF 一个标签页（`⌘T` / `⌘W` / `Ctrl+Tab`），点哪个切到哪个；每个标签页有自己的画布位置、滚动位置和文档内缩放；想对照读时仍可把多份 PDF 拖进同一个标签页并排
 - **全屏白板**：触控板捏合缩放整个画面（以指针为锚点），双指平移
 - **两块 PDF 卡片**：拖拽移动、拖角调大小、卡片内向下连续滚动直到最后一页
 - **划词**：选中文字 → 复制 / 黄绿粉三色高亮 / 作为引用放进对话（带文档名和页码）
+- **手势模式锁定**：PDF / 画布手势只有显式切换（顶栏标签或 `C` 键，且必须不带 ⌘/Ctrl/Alt/Shift）才会改变；选文字、`⌘C` 复制、滚动、拖动卡片等任何操作都不会切换模式
 - **按需「看画面」**：发送问题时把当前视口离屏合成为一张图（约 160KB、长边 1536px）随问题发出；不需要录屏权限，不提问完全不截图
 - **AI 对话**：兼容 OpenAI 格式的任意服务，流式输出
-- **持久化**：画布位置、缩放、卡片布局、高亮都存在本机，下次打开自动恢复
+- **持久化**：按标签页保存画布位置、缩放、卡片布局和滚动位置，高亮也存在本机，下次打开自动恢复；旧的单画布数据自动迁移并备份
 - **零框架**：原生 DOM + CSS 合成层，目标 Retina 屏 60–120fps
 
 完整的交互与性能细节见 [app/README.md](app/README.md)。
@@ -89,6 +91,7 @@ pnpm install        # 或 npm install，会下载 Electron 二进制（约 100MB
 
 ### v0.2 — 让它每天可用（下一步，约 2–3 个月）
 
+- **多标签页（已完成）**：一份 PDF 一个标签页，浏览器式切换；同时保留「多份 PDF 放进同一标签页并排对照」的画布能力
 - **接入 DSH**：用 `dsh --profile acp` 作为子进程走 ACP 协议，替换现在的直连 API（保留 OpenAI 兼容作为兜底）
 - **标注写回 / 导出**：sidecar JSON 始终是真源；新增扁平化导出与写回 PDF，并做 Acrobat / Preview / Edge / Chrome 兼容性矩阵
 - **画布增强**：卡片内页码指示、目录跳转、多页缩略图、跨卡片的引用跳转

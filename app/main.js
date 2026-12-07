@@ -5,12 +5,20 @@ const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
 
+// 触控板手感：窗口失焦、被别的窗口遮住或闲置一会儿之后，Chromium 默认会把渲染
+// 和定时器降级（甚至把页面标成 hidden），回到窗口时就会「等一下才跟上」。
+// 这个应用是常驻阅读工作台，直接关掉这些降级，保证任何时刻第一笔手势都立刻响应。
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+
 const SMOKE = process.argv.includes('--smoke');
 const HIDDEN = process.argv.includes('--hidden');
 const BENCH = process.argv.includes('--bench-only');
 const HEAVY = process.argv.includes('--heavy');
 const ROOT = __dirname;
-const DATA_DIR = path.join(ROOT, '.data');
+// WB_DATA_DIR 只在开发/自测时用：换一个画布数据目录，避免测试覆盖真实 board.json
+const DATA_DIR = process.env.WB_DATA_DIR ? path.resolve(process.env.WB_DATA_DIR) : path.join(ROOT, '.data');
 const BOARD_FILE = path.join(DATA_DIR, 'board.json');
 
 const MIME = {
@@ -91,9 +99,17 @@ function buildMenu() {
     {
       label: '文件',
       submenu: [
+        { label: '新建标签页', accelerator: 'CmdOrCtrl+T', click: () => sendMenu('new-tab') },
         { label: '打开 PDF…', accelerator: 'CmdOrCtrl+O', click: () => sendMenu('open') },
+        { label: '添加到当前画布…', accelerator: 'CmdOrCtrl+Shift+O', click: () => sendMenu('open-add') },
         { type: 'separator' },
-        ...(isMac ? [{ role: 'close' }] : [{ role: 'quit' }]),
+        { label: '关闭标签页', accelerator: 'CmdOrCtrl+W', click: () => sendMenu('close-tab') },
+        {
+          label: '关闭窗口',
+          accelerator: 'CmdOrCtrl+Shift+W',
+          click: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close(); },
+        },
+        ...(isMac ? [] : [{ type: 'separator' }, { role: 'quit' }]),
       ],
     },
     {
@@ -101,6 +117,9 @@ function buildMenu() {
       submenu: [
         { label: '适应窗口', accelerator: 'CmdOrCtrl+1', click: () => sendMenu('fit') },
         { label: '实际大小 100%', accelerator: 'CmdOrCtrl+0', click: () => sendMenu('reset-zoom') },
+        { type: 'separator' },
+        { label: '下一个标签页', accelerator: 'Control+Tab', click: () => sendMenu('next-tab') },
+        { label: '上一个标签页', accelerator: 'Control+Shift+Tab', click: () => sendMenu('prev-tab') },
         { type: 'separator' },
         { label: '切换 AI 对话', accelerator: 'CmdOrCtrl+J', click: () => sendMenu('toggle-chat') },
         { label: '全屏', accelerator: 'Ctrl+Cmd+F', click: () => sendMenu('toggle-fullscreen') },
@@ -132,6 +151,7 @@ async function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
+      backgroundThrottling: false,
       offscreen: SMOKE,
     },
   };
@@ -162,7 +182,8 @@ async function createWindow() {
     console.error('[renderer gone]', details);
   });
 
-  const query = SMOKE ? '?smoke=1' : (BENCH ? (HEAVY ? '?bench=heavy' : '?bench=1') : '');
+  const query = SMOKE ? '?smoke=1'
+    : (BENCH ? (HEAVY ? '?bench=heavy' : '?bench=1') : (process.env.WB_TRACE === '1' ? '?trace=1' : ''));
   await mainWindow.loadURL(`http://127.0.0.1:${port}/renderer/index.html${query}`);
 
   if (SMOKE) {
@@ -245,6 +266,15 @@ ipcMain.handle('board:load', async () => {
 ipcMain.handle('board:save', async (_e, board) => {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
+    // 版本升级（v1 → v2 多标签页）时先备份旧画布，避免迁移出问题丢数据
+    try {
+      const prev = JSON.parse(fs.readFileSync(BOARD_FILE, 'utf8'));
+      if (prev && Number(prev.version) !== Number(board && board.version)) {
+        const backup = BOARD_FILE.replace(/\.json$/, `.v${Number(prev.version) || 1}.json`);
+        if (!fs.existsSync(backup)) fs.copyFileSync(BOARD_FILE, backup);
+        console.log('[board] backup saved', backup);
+      }
+    } catch {}
     fs.writeFileSync(BOARD_FILE, JSON.stringify(board, null, 2), 'utf8');
     return true;
   } catch (err) {

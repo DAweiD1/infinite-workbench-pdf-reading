@@ -13,6 +13,7 @@
 [hidden] { display: none !important; }
 
 html, body {
+  overscroll-behavior: none;
   margin: 0;
   height: 100%;
   overflow: hidden;
@@ -48,9 +49,14 @@ button.primary:hover { background: #2b3036; }
   cursor: default;
 }
 #viewport.panning { cursor: grabbing; }
-#viewport.gesturing .page .text-layer { opacity: 0; }
 
-#world {
+#worlds {
+  position: absolute;
+  inset: 0;
+}
+
+/* 每个标签页一块可独立平移/缩放的画布 */
+.world {
   position: absolute;
   left: 0;
   top: 0;
@@ -60,7 +66,7 @@ button.primary:hover { background: #2b3036; }
 }
 
 /* 网格随画布一起变换：只靠 GPU transform，不再每帧改 background-size/position */
-#grid-plane {
+.grid-plane {
   position: absolute;
   left: -30000px;
   top: -30000px;
@@ -79,8 +85,8 @@ button.primary:hover { background: #2b3036; }
   left: 16px;
   right: 16px;
   display: flex;
-  align-items: center;
-  gap: 12px;
+  flex-direction: column;
+  gap: 6px;
   padding: 8px 10px 8px 14px;
   background: rgba(255, 255, 255, 0.97);
   border: 1px solid rgba(0, 0, 0, 0.06);
@@ -89,6 +95,13 @@ button.primary:hover { background: #2b3036; }
   z-index: 20;
   user-select: none;
 }
+.topbar-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.tabs-row { gap: 10px; }
 .brand {
   display: flex;
   align-items: center;
@@ -96,6 +109,7 @@ button.primary:hover { background: #2b3036; }
   font-size: 13.5px;
   font-weight: 600;
   letter-spacing: 0.2px;
+  flex: none;
 }
 .brand .logo { color: #14171a; font-size: 15px; }
 .brand .ver {
@@ -106,6 +120,80 @@ button.primary:hover { background: #2b3036; }
   border-radius: 20px;
   padding: 1px 7px;
 }
+
+/* ---------------- tabs ---------------- */
+
+#tabbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+#tabs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 1px;
+  scrollbar-width: none;
+}
+#tabs::-webkit-scrollbar { display: none; }
+.tab {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  max-width: 230px;
+  padding: 0 6px 0 10px;
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.55);
+  color: #6b7280;
+  font-size: 12px;
+  cursor: default;
+  user-select: none;
+  transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+.tab:hover { background: #f3f1ec; color: #374151; }
+.tab.active {
+  background: #fff;
+  color: var(--ink);
+  border-color: rgba(0, 0, 0, 0.12);
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.10);
+}
+.tab .tab-icon { flex: none; font-size: 11px; opacity: 0.6; }
+.tab .tab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab .tab-count { flex: none; font-size: 10px; color: #9ca3af; }
+.tab .tab-close {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 13px;
+  line-height: 1;
+  padding: 1px 3px;
+  border-radius: 5px;
+  opacity: 0;
+}
+.tab:hover .tab-close, .tab.active .tab-close { opacity: 1; }
+.tab .tab-close:hover { background: #f0eeea; color: #111; }
+#btn-new-tab {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 1;
+  color: #6b7280;
+}
+#btn-new-tab:hover { color: var(--ink); }
+
 #topbar .actions { display: flex; gap: 8px; margin-left: 10px; }
 #gesture-pill {
   margin-left: 6px;
@@ -164,6 +252,28 @@ button.primary:hover { background: #2b3036; }
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
 }
 
+#empty-tab {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 5;
+}
+.empty-tab-card {
+  text-align: center;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px dashed #dedad1;
+  border-radius: 16px;
+  padding: 24px 32px;
+  box-shadow: 0 10px 30px rgba(16, 24, 40, 0.05);
+}
+.empty-tab-card .empty-tab-icon { font-size: 22px; color: #b9b3a6; }
+.empty-tab-card p { margin: 8px 0 0; font-size: 13px; }
+.empty-tab-card .empty-tab-sub { margin-top: 6px; font-size: 11.5px; color: #9ca3af; }
+
 /* ---------------- PDF card ---------------- */
 
 .card {
@@ -212,6 +322,8 @@ button.primary:hover { background: #2b3036; }
   flex: 1;
   overflow-y: auto;
   overflow-x: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
   position: relative;
   padding: 12px 14px 22px;
   scrollbar-width: thin;
@@ -255,6 +367,8 @@ button.primary:hover { background: #2b3036; }
 }
 .card-zoom .zval:hover { background: #f1f0ec; color: #111; }
 
+.page-extent { margin: 0 auto; overflow: clip; }
+.page-stack { display: flow-root; transform-origin: 0 0; }
 .page {
   position: relative;
   margin: 0 auto 14px;
@@ -288,6 +402,9 @@ button.primary:hover { background: #2b3036; }
   caret-color: CanvasText;
   user-select: text;
   -webkit-user-select: text;
+  scale: calc(var(--layout-width) / var(--text-width, var(--layout-width)));
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
   --min-font-size: 1;
   --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
   --min-font-size-inv: calc(1 / var(--min-font-size));
@@ -372,7 +489,7 @@ button.primary:hover { background: #2b3036; }
 
 #chat {
   position: fixed;
-  top: 70px;
+  top: 104px;
   right: 16px;
   bottom: 16px;
   width: 392px;

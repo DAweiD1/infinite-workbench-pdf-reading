@@ -6,7 +6,8 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "smoke": "electron . --smoke"
+    "smoke": "electron . --smoke",
+    "bench:input": "electron tools/bench-input.js"
   },
   "repository": {
     "type": "git",

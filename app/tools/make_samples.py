@@ -145,7 +145,7 @@ def build(path, title, sections, font_name):
 
 def build_stress(path, pages=30):
     """30 页、每页带图表的压力测试文档。"""
-    from reportlab.platypus import Image as RLImage
+    from reportlab.platypus import Image as RLImage, PageBreak
     from PIL import Image as PILImage
     import io as _io
 
@@ -179,7 +179,8 @@ def build_stress(path, pages=30):
                 f'Numbers such as 11.5x, 7.5x, and $6.0bn appear here only to make the text layer dense '
                 f'enough to be representative of a research report page.', body))
         story.append(RLImage(chart_path, width=160 * mm, height=75 * mm))
-        story.append(Spacer(1, 4 * mm))
+        if i < pages:
+            story.append(PageBreak())
     doc.build(story)
     print('wrote', path)
 
