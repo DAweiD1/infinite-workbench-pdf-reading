@@ -402,7 +402,8 @@ button.primary:hover { background: #2b3036; }
   caret-color: CanvasText;
   user-select: text;
   -webkit-user-select: text;
-  scale: calc(var(--layout-width) / var(--text-width, var(--layout-width)));
+  /* 缩放由 JS 逐页设 scale（见 applyTextLayerScale），避免继承型 CSS 变量
+     让整棵文本层子树的样式在每次缩放提交时全部重算。 */
   --scale-round-x: 1px;
   --scale-round-y: 1px;
   --min-font-size: 1;

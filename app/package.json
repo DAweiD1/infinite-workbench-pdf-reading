@@ -7,7 +7,8 @@
   "scripts": {
     "start": "electron .",
     "smoke": "electron . --smoke",
-    "bench:input": "electron tools/bench-input.js"
+    "bench:input": "electron tools/bench-input.js",
+    "probe:work": "electron tools/probe-work.js"
   },
   "repository": {
     "type": "git",

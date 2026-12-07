@@ -68,7 +68,7 @@ const app = {
 const traceEnabled = (() => {
   try { return new URLSearchParams(location.search).has('trace'); } catch { return false; }
 })();
-const trace = traceEnabled ? (window.__trace = { spans: [], wheels: [], pointers: [] }) : null;
+const trace = traceEnabled ? (window.__trace = { spans: [], wheels: [], pointers: [], loafs: [] }) : null;
 
 // 最近一次用户输入的时间：所有后台重活都必须让开它，保证起手立即有反应。
 let lastInputAt = -1e9;
@@ -108,6 +108,23 @@ if (traceEnabled) {
   };
   window.addEventListener('pointerdown', recordPointer, { capture: true, passive: true });
   window.addEventListener('pointermove', recordPointer, { capture: true, passive: true });
+  // Long Animation Frame：把超过 50ms 的帧拆成脚本/样式布局/绘制，定位卡顿来自哪一层。
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        traceRecord(trace.loafs, {
+          start: +e.startTime.toFixed(0),
+          dur: +e.duration.toFixed(1),
+          styleLayout: e.styleAndLayoutStart ? +(e.startTime + e.duration - e.styleAndLayoutStart).toFixed(1) : null,
+          render: e.renderStart ? +(e.startTime + e.duration - e.renderStart).toFixed(1) : null,
+          block: +e.blockingDuration.toFixed(1),
+          scripts: (e.scripts || []).map((x) => ({
+            invoker: x.invoker, fn: x.sourceFunctionName || '', dur: +x.duration.toFixed(1),
+          })),
+        }, 400, 200);
+      }
+    }).observe({ type: 'long-animation-frame', buffered: true });
+  } catch {}
 }
 
 /* ------------------------------------------------------- 后台重活调度 */
@@ -115,9 +132,14 @@ if (traceEnabled) {
 // 触控板手感的关键：后台重活（高清重绘、文本层、布局）只在输入停手一小段时间后
 // 才启动；手势一开始就把剩下的分片让出去。这样「先给反馈、后补清晰度」，
 // 每一笔输入都不用排在绘制后面等。
-const BACKGROUND_QUIET_MS = 260; // 输入停手多久后才允许启动重活
-const RESUME_QUIET_MS = 140;     // 重绘分片之间：有新输入就让出主线程
-const RESUME_RETRY_MS = 150;
+const BACKGROUND_QUIET_MS = 420; // 输入停手多久后才允许启动后台重活
+const RESUME_QUIET_MS = 200;     // 重绘分片之间：有新输入就让出主线程
+const RESUME_RETRY_MS = 180;
+const DEEP_IDLE_MS = 1800;       // 视口外的页要等更长的空闲才补高清
+const CANVAS_ENOUGH_RATIO = 0.8; // 已有位图达到目标的 80% 就先不重画（空闲再补）
+const REFINE_GAP_MS = 64;        // 高清补绘每片之间留的空档，让输入更容易插进来
+const TEXT_LAYER_CHUNK = 48;     // 文本层每片创建的 span 数（越小单片越短）
+const TEXT_LAYER_SETTLE_MS = 1200; // 刚打开的文档先让画面出来，文本层稍后再建
 
 function gestureBusy() {
   return viewMoving || zoomModifierDown;
@@ -751,6 +773,7 @@ class Card {
     this.pages = [];
     this.nearPages = new Set();
     this.pendingPages = new Set();
+    this.visiblePages = new Set();
     this.layoutWidth = 0;
     this.stackHeight = 0;
     this.zoomPreview = null;
@@ -930,6 +953,7 @@ class Card {
     if (this.disposed) return this;
     this.buildPages();
     this.layoutPages();
+    this.loadedAt = performance.now();
     // 隐藏标签页里 docBody 没有尺寸，滚动位置等激活标签页时再恢复
     if (this.docBody.clientHeight) this.docBody.scrollTop = this.scrollTop;
     this.observePages();
@@ -966,6 +990,15 @@ class Card {
     const width = Math.max(120, Math.round(base * this.zoom));
     if (this.layoutWidth === width) return;
     this.layoutWidth = width;
+    // 尺寸变了：正在进行的（可能已被让出主线程暂停的）重绘是旧尺寸的，直接取消，
+    // 让它按新尺寸重来，避免旧任务把暂停期间的新布局挡住、画面停在旧的清晰度上。
+    for (const st of this.pages) {
+      if (st.renderTask) {
+        try { st.renderTask.cancel(); } catch {}
+        st.renderTask = null;
+      }
+      if (st.resumeTimer) { clearTimeout(st.resumeTimer); st.resumeTimer = 0; }
+    }
     let top = 0;
     for (const st of this.pages) {
       st.top = top;
@@ -975,7 +1008,9 @@ class Card {
     }
     this.stackHeight = top;
     this.pageStack.style.width = width + 'px';
-    this.pageStack.style.setProperty('--layout-width', width);
+    // 不要在这里改会被整棵子树继承的 CSS 变量：那会让上百个文本 span 重算样式。
+    // 只给每页的文本层单独设 scale（不继承、只影响它自己的绘制）。
+    for (const st of this.pages) this.applyTextLayerScale(st);
     this.setExtent(width, top);
     this.updateZoomLabel();
     traceEnd(__t);
@@ -1105,6 +1140,15 @@ class Card {
       this.schedulePage();
     }, { root: this.docBody, rootMargin: '900px 0px' });
     for (const st of this.pages) this.observer.observe(st.el);
+    // 0 边距：真正在视口里（而不是预加载边距里）的页，优先补高清。
+    this.visibleObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const index = Number(entry.target.dataset.page);
+        if (entry.isIntersecting) this.visiblePages.add(index);
+        else this.visiblePages.delete(index);
+      }
+    }, { root: this.docBody });
+    for (const st of this.pages) this.visibleObserver.observe(st.el);
   }
 
   rerenderVisible() {
@@ -1115,22 +1159,29 @@ class Card {
     } finally { traceEnd(__t); }
   }
 
+  retryPageLater() {
+    if (this.pageRetryTimer) return;
+    this.pageRetryTimer = setTimeout(() => {
+      this.pageRetryTimer = 0;
+      this.schedulePage();
+    }, RESUME_RETRY_MS);
+  }
+
   schedulePage() {
     if (this.disposed || !this.onScreen || this.tab.worldEl.hidden || this.pageJob || !this.pendingPages.size) return;
+    // 待办分三档：空白页（随时补，滚动时不至于看到空洞）、视口内的高清补绘
+    // （等输入停手后补）、视口外的高清补绘（等更长的空闲再补，别在操作时抢主线程）。
+    const deepIdle = !gestureBusy() && inputQuietFor(DEEP_IDLE_MS);
+    const allowed = new Set();
     let hasBlank = false;
     for (const index of this.pendingPages) {
-      if (!this.pages[index] || !this.pages[index].rendered) { hasBlank = true; break; }
+      const st = this.pages[index];
+      if (!st) continue;
+      if (!st.rendered) { allowed.add(index); hasBlank = true; continue; }
+      if (this.visiblePages.has(index) || deepIdle) allowed.add(index);
     }
-    // 空白页尽快补上（滚动时不至于看到空洞）；高清补绘等输入停手再跑。
-    if (!hasBlank && !backgroundWorkAllowed()) {
-      if (!this.pageRetryTimer) {
-        this.pageRetryTimer = setTimeout(() => {
-          this.pageRetryTimer = 0;
-          this.schedulePage();
-        }, RESUME_RETRY_MS);
-      }
-      return;
-    }
+    if (!allowed.size) { this.retryPageLater(); return; }
+    if (!hasBlank && !backgroundWorkAllowed()) { this.retryPageLater(); return; }
     this.pageJob = true;
     const __queued = performance.now();
     this.idleJob = requestIdleCallback(async () => {
@@ -1138,6 +1189,8 @@ class Card {
       if (trace) traceRecord(trace.spans, { name: 'pageJobWait', start: __queued, dur: performance.now() - __queued }, 8000, 4000);
       try {
         if (this.disposed || this.tab.worldEl.hidden) return;
+        // 排队等待 idle 的这段时间里用户可能又开始操作了：重活再让一让。
+        if (!hasBlank && (this.deferQuality || !backgroundWorkAllowed())) return;
         const rect = this.docBody.getBoundingClientRect();
         const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
         if (top >= bottom || rect.right <= 0 || rect.left >= innerWidth) {
@@ -1145,7 +1198,7 @@ class Card {
           return;
         }
         let nearest, minGap = Infinity, minDistance = Infinity;
-        for (const index of this.pendingPages) {
+        for (const index of allowed) {
           const page = this.pages[index].el.getBoundingClientRect();
           const gap = Math.max(0, top - page.bottom, page.top - bottom);
           const distance = Math.abs((page.top + page.bottom - top - bottom) / 2);
@@ -1175,6 +1228,7 @@ class Card {
     if (!this.layoutWidth) return;
     if (st.rendered && (this.deferQuality || !backgroundWorkAllowed())) return;
     if (st.renderTask) return; // 这张还在画（可能正让出主线程），别开第二个
+    if (st.rendered && !inputQuietFor(RESUME_QUIET_MS)) return; // 刚有输入，高清补绘让位
     const __t = traceSpan('renderPage#' + index);
     try {
       const page = await this.pdf.getPage(index + 1);
@@ -1191,9 +1245,9 @@ class Card {
       const targetW = Math.max(1, Math.floor(viewport.width));
       const targetH = Math.max(1, Math.floor(viewport.height));
 
-      // 已有位图够用就不重画 canvas（0.86 的宽容度肉眼几乎看不出差别），
+      // 已有位图够用就不重画 canvas（80% 的宽容度足以撑到空闲时再补），
       // 文本层也改到后台排队，绝不卡在输入路径上。
-      if (st.rendered && canvas.width >= targetW * 0.86 && canvas.height >= targetH * 0.86) {
+      if (st.rendered && canvas.width >= targetW * CANVAS_ENOUGH_RATIO && canvas.height >= targetH * CANVAS_ENOUGH_RATIO) {
         this.scheduleTextLayer(st, page, cssScale);
         return;
       }
@@ -1228,8 +1282,17 @@ class Card {
           const __c = traceSpan('renderChunk#' + index);
           try { resume(); } finally { traceEnd(__c); }
         };
-        if (qualityPass) requestIdleCallback(run, { timeout: 80 });
-        else run();
+        if (qualityPass) {
+          // 补绘分片之间留一点空档：即使正在补高清，下一笔输入也大概率落在空档里，
+          // 至多等一个（本就短）的分片就开始响应。
+          if (st.resumeTimer) return;
+          st.resumeTimer = setTimeout(() => {
+            st.resumeTimer = 0;
+            run();
+          }, REFINE_GAP_MS);
+        } else {
+          run();
+        }
       };
       await st.renderTask.promise;
       if (this.disposed) return;
@@ -1253,10 +1316,25 @@ class Card {
     }
   }
 
+  applyTextLayerScale(st) {
+    if (!st.textLayerWidth || !this.layoutWidth) return;
+    st.textLayer.style.scale = String(this.layoutWidth / st.textLayerWidth);
+  }
+
   // 文本层要建，但不在输入路径上建：等输入停手，并用 PDF.js 的流式文本内容
   // 分片处理，避免一次性创建几百个 span 占住一整帧。
   scheduleTextLayer(st, page, cssScale) {
     if (st.textReady || st.textBuilding || !st.textLayer || !st.textLayer.isConnected) return;
+    // 文档刚打开时先保证画面出来，文本层稍后再建（否则首帧会和文本层抢主线程）。
+    if (performance.now() - (this.loadedAt || 0) < TEXT_LAYER_SETTLE_MS) {
+      if (!st.textRetryTimer) {
+        st.textRetryTimer = setTimeout(() => {
+          st.textRetryTimer = 0;
+          this.scheduleTextLayer(st, page, cssScale);
+        }, TEXT_LAYER_SETTLE_MS);
+      }
+      return;
+    }
     if (this.deferQuality || !backgroundWorkAllowed()) {
       if (!st.textRetryTimer) {
         st.textRetryTimer = setTimeout(() => {
@@ -1277,17 +1355,34 @@ class Card {
       // 使用 PDF.js 官方 TextLayer：字体度量、行高、字符宽度都由 PDF.js 计算，
       // 选区精度接近系统 PDF 阅读器。
       const viewport = page.getViewport({ scale: cssScale });
-      const stream = page.streamTextContent();
-      if (this.disposed || !this.nearPages.has(st.index)) {
-        try { stream.cancel(); } catch {}
-        return;
-      }
+      const textContent = await page.getTextContent();
+      if (this.disposed || !this.nearPages.has(st.index)) return;
+      // 自己把文本内容切片成小流：每片之间让出事件循环，输入/绘制可以插队，
+      // 不会因为一次性创建几百个 span 占住一整帧（也不用 worker 流，避免取消时报错）。
+      const items = textContent.items || [];
+      const styles = textContent.styles || Object.create(null);
+      const lang = textContent.lang || null;
+      const CHUNK = TEXT_LAYER_CHUNK;
+      let cursor = 0;
+      let cancelled = false;
+      const source = new ReadableStream({
+        async pull(controller) {
+          if (cancelled) return;
+          if (cursor >= items.length) { controller.close(); return; }
+          const slice = items.slice(cursor, cursor + CHUNK);
+          cursor += slice.length;
+          controller.enqueue({ items: slice, styles, lang });
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        },
+        cancel() { cancelled = true; },
+      });
       // Keep the native selection and its glyph metrics across later bitmap refinements.
       st.textLayer.style.setProperty('--total-scale-factor', cssScale);
-      st.textLayer.style.setProperty('--text-width', viewport.width);
+      st.textLayerWidth = viewport.width;
+      this.applyTextLayerScale(st);
       st.textLayer.replaceChildren();
       const textLayer = new pdfjsLib.TextLayer({
-        textContentSource: stream,
+        textContentSource: source,
         container: st.textLayer,
         viewport,
       });
@@ -1337,6 +1432,7 @@ class Card {
     this.disposed = true;
     this.resizeObserver.disconnect();
     this.cardObserver?.disconnect();
+    this.visibleObserver?.disconnect();
     if (this.observer) this.observer.disconnect();
     cancelIdleCallback(this.idleJob);
     clearTimeout(this.scrollTimer);

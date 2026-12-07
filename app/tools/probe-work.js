@@ -1,7 +1,9 @@
 // Dev probe: measure main-thread availability around gestures (no OS input needed).
 // Slow main-thread task right when a gesture starts is what makes the first
-// motion feel delayed. Run: WB_TRACE=1 node node_modules/electron/cli.js tools/probe-work.js
+// motion feel delayed. Run: pnpm probe:work
 'use strict';
+// 测量需要 renderer 里的 ?trace=1 埋点，这里自动打开。
+process.env.WB_TRACE = '1';
 const { app, powerSaveBlocker } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -15,7 +17,8 @@ fs.copyFileSync(path.resolve(__dirname, '../.data/board.json'), path.join(dir, '
 
 function scenario() {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const out = { windows: [], spans: [], framesPerSecond: 0, visibility: document.visibilityState };
+  const tStart = performance.now();
+  const out = { windows: [], spans: [], rawSpans: [], framesPerSecond: 0, visibility: document.visibilityState };
   const longtasks = [];
   try {
     new PerformanceObserver((list) => {
@@ -63,6 +66,8 @@ function scenario() {
     const sortedGaps = gaps.slice().sort((a, b) => a - b);
     return {
       ms,
+      at: +(t0 - tStart).toFixed(0),
+      until: +(performance.now() - tStart).toFixed(0),
       mainThreadMaxMs: +Math.max(0, ...delaySamples).toFixed(1),
       mainThreadP95Ms: +(sorted[Math.floor(sorted.length * 0.95)] || 0).toFixed(1),
       over16: delaySamples.filter((d) => d > 16).length,
@@ -113,9 +118,24 @@ function scenario() {
         ...(await observe(700, () => gesture(docP, { deltaY: -3, deltaX: 0, ctrlKey: true }))),
       });
     }
+    // 温和捏合（真实触控板一次约 1.1-1.2x）：在 80% 宽容度下应尽量不触发高清补绘。
+    await gesture(docP, { deltaY: -1, deltaX: 0, ctrlKey: true });
+    out.windows.push({ name: 'after-mild-pinch', ...(await observe(900)) });
+
+    // 补绘正在进行时又开始新的一笔（最容易卡起手的窗口）
+    await gesture(docP, { deltaY: -4, deltaX: 0, ctrlKey: true });
+    await sleep(800);
+    out.windows.push({
+      name: 'restart-during-refine',
+      ...(await observe(800, () => gesture(docP, { deltaY: -1, deltaX: 0, ctrlKey: true }))),
+    });
     framesOn = false;
     const tr = window.__trace;
     if (tr) {
+      out.rawSpans = tr.spans.filter(x => x.dur >= 1.5)
+        .map(x => ({ name: x.name, at: +(x.start - tStart).toFixed(0), dur: +x.dur.toFixed(1) }));
+      out.loafs = (tr.loafs || []).filter(x => x.start >= 0)
+        .map(x => ({ ...x, at: +(x.start - tStart).toFixed(0) }));
       const by = new Map();
       for (const s of tr.spans) {
         if (s.name.startsWith('pageJobWait')) continue;
