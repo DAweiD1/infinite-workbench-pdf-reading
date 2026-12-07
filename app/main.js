@@ -99,9 +99,9 @@ function buildMenu() {
     {
       label: '文件',
       submenu: [
-        { label: '新建标签页', accelerator: 'CmdOrCtrl+T', click: () => sendMenu('new-tab') },
-        { label: '打开 PDF…', accelerator: 'CmdOrCtrl+O', click: () => sendMenu('open') },
-        { label: '添加到当前画布…', accelerator: 'CmdOrCtrl+Shift+O', click: () => sendMenu('open-add') },
+        { label: '新建窗口', accelerator: 'CmdOrCtrl+T', click: () => sendMenu('new-window') },
+        { label: '打开 PDF…（加到当前窗口的标签页）', accelerator: 'CmdOrCtrl+O', click: () => sendMenu('open') },
+        { label: '在新窗口打开…', accelerator: 'CmdOrCtrl+Shift+O', click: () => sendMenu('open-new-window') },
         { type: 'separator' },
         { label: '关闭标签页', accelerator: 'CmdOrCtrl+W', click: () => sendMenu('close-tab') },
         {
@@ -182,7 +182,7 @@ async function createWindow() {
     console.error('[renderer gone]', details);
   });
 
-  const query = SMOKE ? '?smoke=1'
+  const query = SMOKE ? ('?smoke=1' + (process.env.WB_SMOKE_TAB ? '&tab=' + encodeURIComponent(process.env.WB_SMOKE_TAB) : ''))
     : (BENCH ? (HEAVY ? '?bench=heavy' : '?bench=1') : (process.env.WB_TRACE === '1' ? '?trace=1' : ''));
   await mainWindow.loadURL(`http://127.0.0.1:${port}/renderer/index.html${query}`);
 
@@ -266,7 +266,7 @@ ipcMain.handle('board:load', async () => {
 ipcMain.handle('board:save', async (_e, board) => {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    // 版本升级（v1 → v2 多标签页）时先备份旧画布，避免迁移出问题丢数据
+    // 版本升级时（v1 单画布 → v2 顶栏标签页 → v3 窗口自带标签页）先备份旧画布，避免迁移出问题丢数据
     try {
       const prev = JSON.parse(fs.readFileSync(BOARD_FILE, 'utf8'));
       if (prev && Number(prev.version) !== Number(board && board.version)) {

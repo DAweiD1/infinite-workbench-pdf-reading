@@ -12,7 +12,7 @@
 
 ## English summary
 
-**Freeform Workbench for PDF** is an open-source desktop reading workspace. Open PDFs in browser-style tabs, lay several out side by side on a full-screen canvas, select text to copy, highlight or cite, and ask an AI that looks at the current tab **only when you send a message** — no screen-recording permission, no constant screenshots. It uses Electron 45 + PDF.js 6.5 and plain DOM (no UI framework), and works with any OpenAI-compatible endpoint (OpenAI, DeepSeek, Ollama, a proxy, …). macOS is tested; Windows and Linux should work but are untested. MIT licensed, v0.1 prototype — see the [roadmap](#项目规划与预期) below.
+**Freeform Workbench for PDF** is an open-source desktop reading workspace. Open PDFs as tabs on the PDF window itself (the tab strip sits right above the page), lay several windows out side by side on a full-screen canvas, select text to copy, highlight or cite, and ask an AI that looks at the current tab **only when you send a message** — no screen-recording permission, no constant screenshots. It uses Electron 45 + PDF.js 6.5 and plain DOM (no UI framework), and works with any OpenAI-compatible endpoint (OpenAI, DeepSeek, Ollama, a proxy, …). macOS is tested; Windows and Linux should work but are untested. MIT licensed, v0.1 prototype — see the [roadmap](#项目规划与预期) below.
 
 ---
 
@@ -21,7 +21,13 @@
 <p align="center">
   <img src="assets/v0.1-smoke.png" alt="白板 + 双 PDF + 高亮 + 带截图的 AI 问答" width="900">
   <br>
-  <sub>白板 + 双 PDF + 高亮 + 带截图的 AI 问答</sub>
+  <sub>白板 + 双窗口（左边那扇带两个标签页）+ 高亮 + 带截图的 AI 问答</sub>
+</p>
+
+<p align="center">
+  <img src="assets/v0.1-tabs.png" alt="点第二个标签，同一个窗口换成中文文档" width="900">
+  <br>
+  <sub>同一个窗口里点第二个标签：内容换成中文文档，窗口位置和大小没动</sub>
 </p>
 
 <p align="center">
@@ -36,14 +42,14 @@
 
 ## v0.1 已实现
 
-- **浏览器式多标签页**：一份 PDF 一个标签页（`⌘T` / `⌘W` / `Ctrl+Tab`），点哪个切到哪个；每个标签页有自己的画布位置、滚动位置和文档内缩放；想对照读时仍可把多份 PDF 拖进同一个标签页并排
+- **窗口自带标签页**：标签条长在 PDF 窗口的页面上沿，一份 PDF 一个标签页，点标签就在同一个窗口里换文档（窗口位置、大小不动）；`⌘O` / 标签条 `＋` 往当前窗口加标签页，把标签拖出窗口即拆成并排窗口，`⌘W` / `Ctrl+Tab` 关闭与切换
 - **全屏白板**：触控板捏合缩放整个画面（以指针为锚点），双指平移
 - **两块 PDF 卡片**：拖拽移动、拖角调大小、卡片内向下连续滚动直到最后一页
 - **划词**：选中文字 → 复制 / 黄绿粉三色高亮 / 作为引用放进对话（带文档名和页码）
 - **手势模式锁定**：PDF / 画布手势只有显式切换（顶栏标签或 `C` 键，且必须不带 ⌘/Ctrl/Alt/Shift）才会改变；选文字、`⌘C` 复制、滚动、拖动卡片等任何操作都不会切换模式
 - **按需「看画面」**：发送问题时把当前视口离屏合成为一张图（约 160KB、长边 1536px）随问题发出；不需要录屏权限，不提问完全不截图
 - **AI 对话**：兼容 OpenAI 格式的任意服务，流式输出
-- **持久化**：按标签页保存画布位置、缩放、卡片布局和滚动位置，高亮也存在本机，下次打开自动恢复；旧的单画布数据自动迁移并备份
+- **持久化**：保存画布位置、缩放、每个窗口的位置大小与其中的标签页、各自滚动位置，高亮也存在本机，下次打开自动恢复；旧的 v2（顶栏标签页）/ v1（单画布）画布自动迁移成「一份 PDF 一个窗口」并备份
 - **零框架**：原生 DOM + CSS 合成层，目标 Retina 屏 60–120fps
 
 完整的交互与性能细节见 [app/README.md](app/README.md)。
@@ -91,7 +97,7 @@ pnpm install        # 或 npm install，会下载 Electron 二进制（约 100MB
 
 ### v0.2 — 让它每天可用（下一步，约 2–3 个月）
 
-- **多标签页（已完成）**：一份 PDF 一个标签页，浏览器式切换；同时保留「多份 PDF 放进同一标签页并排对照」的画布能力
+- **标签页（已完成）**：标签条长在 PDF 窗口上，一份 PDF 一个标签页，点标签在同一个窗口里换文档；标签可拖出窗口拆成并排窗口，也可拖进别的窗口合并
 - **接入 DSH**：用 `dsh --profile acp` 作为子进程走 ACP 协议，替换现在的直连 API（保留 OpenAI 兼容作为兜底）
 - **标注写回 / 导出**：sidecar JSON 始终是真源；新增扁平化导出与写回 PDF，并做 Acrobat / Preview / Edge / Chrome 兼容性矩阵
 - **画布增强**：卡片内页码指示、目录跳转、多页缩略图、跨卡片的引用跳转

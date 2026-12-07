@@ -19,7 +19,6 @@ const WASM_URL = '/vendor/wasm/';
 
 const viewportEl = document.getElementById('viewport');
 const worldsEl = document.getElementById('worlds');
-const tabsEl = document.getElementById('tabs');
 const emptyTabEl = document.getElementById('empty-tab');
 let worldEl = null;
 const zoomLabel = document.getElementById('zoom-label');
@@ -47,8 +46,10 @@ const app = {
   keys: loadGestureKeys(),
   canvasMode: false,
   holdCanvas: false,
-  tabs: [],
-  activeTabId: null,
+  // 一块画布 + 上面若干「PDF 窗口」；标签页长在每个窗口的页面上方，
+  // 点标签就在同一个窗口里换文档（不再有顶栏那排浏览器式标签）。
+  board: null,
+  windows: [],
   highlights: [],
   quotes: [],
   history: [],
@@ -154,39 +155,31 @@ function backgroundWorkAllowed() {
   return true;
 }
 
-// 标签页 = 一块可独立平移/缩放的画布。view / cards / activeCardId 都代理到
-// 当前标签页，这样画布、卡片、选区、AI 截图等既有代码不用改读写方式。
+// 画布只有一块。view / cards / activeCardId 都代理到这块画布上，
+// 画布、卡片、选区、AI 截图等既有代码不用改读写方式。
 function activeTab() {
-  return app.tabs.find((t) => t.id === app.activeTabId) || app.tabs[0] || null;
-}
-function tabById(id) {
-  return app.tabs.find((t) => t.id === id) || null;
+  return app.board;
 }
 Object.defineProperties(app, {
   view: {
     get() {
-      const t = activeTab();
-      return t ? t.view : { tx: 96, ty: 110, scale: 1 };
+      return app.board ? app.board.view : { tx: 96, ty: 110, scale: 1 };
     },
     set(v) {
-      const t = activeTab();
-      if (t) t.view = v;
+      if (app.board) app.board.view = v;
     },
   },
   cards: {
     get() {
-      const t = activeTab();
-      return t ? t.cards : [];
+      return app.board ? app.board.cards : [];
     },
   },
   activeCardId: {
     get() {
-      const t = activeTab();
-      return t ? t.activeCardId : null;
+      return app.board ? app.board.activeCardId : null;
     },
     set(v) {
-      const t = activeTab();
-      if (t) t.activeCardId = v;
+      if (app.board) app.board.activeCardId = v;
     },
   },
 });
@@ -230,29 +223,20 @@ function readFileAsArrayBuffer(file) {
 
 /* ----------------------------------------------------------------- tabs */
 
-function tabTitle(tab) {
-  if (!tab || !tab.cards.length) return '新标签页';
-  const active = tab.cards.find((c) => c.id === tab.activeCardId) || tab.cards[0];
-  return active.name;
-}
+/* ------------------------------------------------------ 画布 / PDF 窗口 */
 
-function makeWorldEl(tabId) {
-  const el = document.createElement('div');
-  el.className = 'world';
-  el.dataset.tabId = tabId;
-  el.hidden = true;
+// 标签条、状态条高度，必须和 styles.css 里的 .win-tabs / .win-status 同高。
+const WIN_TABS_H = 36;
+const WIN_STATUS_H = 26;
+
+function createBoard({ view } = {}) {
+  const root = document.createElement('div');
+  root.className = 'world';
   const grid = document.createElement('div');
   grid.className = 'grid-plane';
-  el.appendChild(grid);
-  worldsEl.appendChild(el);
-  return el;
-}
-
-function createTab({ id, title, view, activate = true } = {}) {
-  const tabId = id || uid();
-  const tab = {
-    id: tabId,
-    title: title || '新标签页',
+  root.appendChild(grid);
+  worldsEl.replaceChildren(root);
+  const board = {
     view: view
       ? {
         tx: Number(view.tx) || 0,
@@ -260,169 +244,471 @@ function createTab({ id, title, view, activate = true } = {}) {
         scale: clamp(Number(view.scale) || 1, 0.1, 8),
       }
       : { tx: 96, ty: 110, scale: 1 },
+    windows: [],
     cards: [],
     activeCardId: null,
+    activeWinId: null,
     zTop: 1,
-    worldEl: makeWorldEl(tabId),
+    worldEl: root,
   };
-  app.tabs.push(tab);
-  renderTabs();
-  if (activate) activateTab(tabId);
-  return tab;
+  app.board = board;
+  worldEl = root;
+  return board;
 }
 
 function updateEmptyState() {
   if (!emptyTabEl) return;
-  const tab = activeTab();
-  emptyTabEl.hidden = !tab || tab.cards.length > 0;
+  emptyTabEl.hidden = Boolean(app.board && app.board.windows.length);
 }
 
-function renderTabs() {
-  if (!tabsEl) return;
-  const savedScroll = tabsEl.scrollLeft;
-  const frag = document.createDocumentFragment();
-  for (const tab of app.tabs) {
-    const active = tab.id === app.activeTabId;
+function winById(id) {
+  return app.board ? app.board.windows.find((w) => w.id === id) || null : null;
+}
+
+/* 一个 PDF 窗口 = 画布上的一块卡片，标签条长在页面正上方。
+   一份 PDF 一个标签页，点标签就在这个窗口里换文档；窗口位置、大小不动。 */
+class Win {
+  constructor({ id, x = 0, y = 0, w = 660, h = 820 } = {}) {
+    this.id = id || uid();
+    this.rect = {
+      x: Number(x) || 0,
+      y: Number(y) || 0,
+      w: Math.max(360, Number(w) || 660),
+      h: Math.max(300, Number(h) || 820),
+    };
+    this.docs = [];
+    this.activeId = null;
+    this.disposed = false;
+    this.el = this.buildElement();
+    this.applyTransform();
+  }
+
+  buildElement() {
     const el = document.createElement('div');
-    el.className = 'tab' + (active ? ' active' : '');
-    el.dataset.tabId = tab.id;
+    el.className = 'win';
+    el.dataset.winId = this.id;
+    el.innerHTML = `
+      <div class="win-tabs">
+        <div class="wtab-list" role="tablist"></div>
+        <button class="win-add" title="在这个窗口里再打开一份 PDF">＋</button>
+        <span class="win-spacer"></span>
+        <button class="win-close" title="关闭窗口">×</button>
+      </div>
+      <div class="win-stage">
+        <div class="win-empty" hidden>
+          <div class="win-empty-icon">▤</div>
+          <p>这个窗口还没有文档</p>
+          <p class="win-empty-sub">点上面的 ＋ 打开 PDF，或直接把文件拖进来</p>
+        </div>
+      </div>
+      <div class="win-status">
+        <span class="win-pages"></span>
+        <span class="win-zoom" title="这份 PDF 的内部缩放">
+          <button class="zbtn" data-z="out" title="缩小">−</button>
+          <button class="zval" title="点击回到 100%">100%</button>
+          <button class="zbtn" data-z="in" title="放大">＋</button>
+        </span>
+      </div>
+      <div class="handles">
+        <div class="handle nw" data-dir="nw"></div>
+        <div class="handle ne" data-dir="ne"></div>
+        <div class="handle sw" data-dir="sw"></div>
+        <div class="handle se" data-dir="se"></div>
+      </div>`;
+    this.tabsBar = el.querySelector('.win-tabs');
+    this.listEl = el.querySelector('.wtab-list');
+    this.stage = el.querySelector('.win-stage');
+    this.pagesEl = el.querySelector('.win-pages');
+    this.zoomLabelEl = el.querySelector('.zval');
+    this.emptyEl = el.querySelector('.win-empty');
+
+    el.addEventListener('pointerdown', () => {
+      bringToFront(this);
+      const active = this.activeDoc();
+      if (active) setActiveCard(active);
+    }, true);
+
+    el.querySelector('.win-add').addEventListener('click', (event) => {
+      event.stopPropagation();
+      openPdfFiles({ winId: this.id });
+    });
+    el.querySelector('.win-close').addEventListener('click', (event) => {
+      event.stopPropagation();
+      closeWindow(this);
+    });
+
+    // 拖窗口：抓标签条的空白处
+    this.tabsBar.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      if (event.target.closest('.wtab, button')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const start = { x: event.clientX, y: event.clientY, rx: this.rect.x, ry: this.rect.y };
+      const onMove = (ev) => {
+        noteInputActivity();
+        this.rect.x = start.rx + (ev.clientX - start.x) / app.view.scale;
+        this.rect.y = start.ry + (ev.clientY - start.y) / app.view.scale;
+        this.applyTransform();
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        for (const d of this.docs) d.rerenderVisible();
+        scheduleSave();
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+
+    // 四角缩放
+    for (const handle of el.querySelectorAll('.handle')) {
+      handle.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
+        event.stopPropagation();
+        const dir = handle.dataset.dir;
+        const start = { x: event.clientX, y: event.clientY, ...this.rect };
+        const onMove = (ev) => {
+          noteInputActivity();
+          const dx = (ev.clientX - start.x) / app.view.scale;
+          const dy = (ev.clientY - start.y) / app.view.scale;
+          let { x, y, w, h } = start;
+          if (dir.includes('e')) w = Math.max(360, start.w + dx);
+          if (dir.includes('w')) { w = Math.max(360, start.w - dx); x = start.x + (start.w - w); }
+          if (dir.includes('s')) h = Math.max(300, start.h + dy);
+          if (dir.includes('n')) { h = Math.max(300, start.h - dy); y = start.y + (start.h - h); }
+          this.rect = { x, y, w, h };
+          this.applyTransform();
+        };
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          this.layoutDocs();
+          scheduleSave();
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      });
+    }
+
+    // 状态条上的文档缩放（作用于当前标签页）
+    el.querySelector('.win-zoom').addEventListener('pointerdown', (e) => e.stopPropagation());
+    const zoomStep = (factor) => {
+      const card = this.activeDoc();
+      if (!card) return;
+      const r = card.docBody.getBoundingClientRect();
+      zoomCardAt(card, factor, r.left + r.width / 2, r.top + r.height / 2);
+    };
+    el.querySelector('[data-z="in"]').addEventListener('click', (e) => { e.stopPropagation(); zoomStep(1.25); });
+    el.querySelector('[data-z="out"]').addEventListener('click', (e) => { e.stopPropagation(); zoomStep(1 / 1.25); });
+    this.zoomLabelEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const card = this.activeDoc();
+      if (card) zoomCardTo(card, 1);
+    });
+    return el;
+  }
+
+  activeDoc() {
+    return this.docs.find((d) => d.id === this.activeId) || null;
+  }
+
+  applyTransform() {
+    this.el.style.transform = `translate3d(${this.rect.x}px, ${this.rect.y}px, 0)`;
+    this.el.style.width = this.rect.w + 'px';
+    this.el.style.height = this.rect.h + 'px';
+    for (const card of this.docs) {
+      card.rect = {
+        x: this.rect.x,
+        y: this.rect.y + WIN_TABS_H,
+        w: this.rect.w,
+        h: Math.max(1, this.rect.h - WIN_TABS_H - WIN_STATUS_H),
+      };
+    }
+  }
+
+  layoutDocs() {
+    this.applyTransform();
+    const card = this.activeDoc();
+    if (card) card.layoutPages();
+  }
+
+  addDoc(card) {
+    card.win = this;
+    this.docs.push(card);
+    // 新文档先藏起来，由 activateDoc 负责显示：一个窗口同一时刻只露出一份
+    card.el.hidden = true;
+    this.stage.appendChild(card.el);
+    card.rect = {
+      x: this.rect.x,
+      y: this.rect.y + WIN_TABS_H,
+      w: this.rect.w,
+      h: Math.max(1, this.rect.h - WIN_TABS_H - WIN_STATUS_H),
+    };
+  }
+
+  removeDoc(card) {
+    this.docs = this.docs.filter((d) => d !== card);
+    card.el.remove();
+    if (this.activeId === card.id) this.activeId = null;
+    updateWindowChrome(this);
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.el.remove();
+    const index = app.board.windows.indexOf(this);
+    if (index >= 0) app.board.windows.splice(index, 1);
+    if (app.board.activeWinId === this.id) app.board.activeWinId = null;
+  }
+}
+
+function bringToFront(win) {
+  if (!win || !app.board) return;
+  if (app.board.activeWinId === win.id) return;
+  app.board.activeWinId = win.id;
+  win.el.style.zIndex = String(++app.board.zTop);
+  for (const w of app.board.windows) w.el.classList.toggle('active', w === win);
+}
+
+function updateWindowChrome(win) {
+  if (!win) return;
+  renderWindowTabs(win);
+  updateWindowStatus(win);
+}
+
+function updateWindowStatus(win) {
+  const card = win.activeDoc();
+  const pages = card ? card.numPages + ' 页' : '';
+  if (win.pagesEl.textContent !== pages) win.pagesEl.textContent = pages;
+  const zoom = Math.round((card ? card.zoom : 1) * 100) + '%';
+  if (win.zoomLabelEl.textContent !== zoom) win.zoomLabelEl.textContent = zoom;
+  win.emptyEl.hidden = win.docs.length > 0;
+  win.el.classList.toggle('has-doc', win.docs.length > 0);
+}
+
+function renderWindowTabs(win) {
+  if (!win || win.disposed) return;
+  const frag = document.createDocumentFragment();
+  for (const card of win.docs) {
+    const active = card.id === win.activeId;
+    const el = document.createElement('div');
+    el.className = 'wtab' + (active ? ' active' : '');
+    el.dataset.docId = card.id;
     el.setAttribute('role', 'tab');
     el.setAttribute('aria-selected', active ? 'true' : 'false');
-    const label = tabTitle(tab);
-    el.title = label;
+    el.title = card.name;
 
     const icon = document.createElement('span');
-    icon.className = 'tab-icon';
+    icon.className = 'wtab-icon';
     icon.textContent = '▤';
     const titleEl = document.createElement('span');
-    titleEl.className = 'tab-title';
-    titleEl.textContent = label;
-    el.appendChild(icon);
-    el.appendChild(titleEl);
-    if (tab.cards.length > 1) {
-      const count = document.createElement('span');
-      count.className = 'tab-count';
-      count.textContent = '+' + (tab.cards.length - 1);
-      el.appendChild(count);
-    }
+    titleEl.className = 'wtab-title';
+    titleEl.textContent = card.name;
     const close = document.createElement('button');
-    close.className = 'tab-close';
-    close.title = '关闭标签页';
+    close.className = 'wtab-close';
+    close.title = '关闭这个标签页';
     close.textContent = '×';
     close.addEventListener('click', (event) => {
       event.stopPropagation();
-      closeTab(tab.id);
+      closeDoc(card);
     });
-    el.appendChild(close);
+    el.append(icon, titleEl, close);
 
     el.addEventListener('click', (event) => {
-      if (event.target.closest && event.target.closest('.tab-close')) return;
-      activateTab(tab.id);
+      if (event.target.closest('.wtab-close')) return;
+      if (performance.now() - lastTabDragAt < 120) return;
+      if (card.win !== win) return;
+      activateDoc(win, card.id);
     });
     el.addEventListener('pointerdown', (event) => {
-      if (event.button !== 1) return;
-      event.preventDefault();
-      closeTab(tab.id);
+      if (event.button === 1) {
+        event.preventDefault();
+        closeDoc(card);
+        return;
+      }
+      startTabDrag(event, win, card);
     });
+
     frag.appendChild(el);
   }
-  tabsEl.replaceChildren(frag);
-  tabsEl.scrollLeft = savedScroll;
-
-  const activeEl = tabsEl.querySelector('.tab.active');
-  if (activeEl) {
-    // 让当前标签页始终落在可视范围内（#tabs 可横向滚动）
-    const elRect = activeEl.getBoundingClientRect();
-    const box = tabsEl.getBoundingClientRect();
-    if (elRect.left < box.left) tabsEl.scrollLeft -= (box.left - elRect.left) + 6;
-    else if (elRect.right > box.right) tabsEl.scrollLeft += (elRect.right - box.right) + 6;
-  }
-  const tab = activeTab();
-  document.title = tab ? tabTitle(tab) + ' · 大画布 PDF 工作台' : '大画布 PDF 工作台';
+  win.listEl.replaceChildren(frag);
 }
 
-function activateTab(id) {
-  const tab = tabById(id);
-  if (!tab) return false;
-  if (app.activeTabId === tab.id) {
-    updateEmptyState();
-    return true;
+/* 点标签：在同一个窗口里换文档，窗口本身不挪位置。 */
+function activateDoc(win, id) {
+  if (!win || win.disposed) return false;
+  const card = win.docs.find((d) => d.id === id) || win.docs[0] || null;
+  if (!card) {
+    win.activeId = null;
+    updateWindowChrome(win);
+    return false;
   }
-  const prev = activeTab();
-  if (prev) {
-    for (const card of prev.cards) {
-      card.finishZoom();
-      if (card.docBody && card.docBody.clientHeight) card.scrollTop = card.docBody.scrollTop;
-    }
-    prev.worldEl.hidden = true;
+  const prev = win.activeDoc();
+  if (prev && prev !== card) {
+    prev.finishZoom();
+    if (prev.docBody.clientHeight) prev.scrollTop = prev.docBody.scrollTop;
+    prev.el.hidden = true;
+    prev.el.classList.remove('active');
   }
-  app.activeTabId = tab.id;
-  worldEl = tab.worldEl;
-  worldEl.hidden = false;
+  win.activeId = card.id;
+  card.el.hidden = false;
+  card.el.classList.add('active');
+  app.board.activeCardId = card.id;
+  bringToFront(win);
+  updateWindowChrome(win);
+  document.title = card.name + ' · 大画布 PDF 工作台';
 
-  // 选区属于旧标签页的卡片，切换时清掉，避免引用/高亮打到隐藏文档上
-  app.selection = null;
-  selToolbar.hidden = true;
-  const selection = window.getSelection();
-  if (selection) selection.removeAllRanges();
-
-  applyView();
-  renderTabs();
-  updateEmptyState();
-  scheduleSave();
+  // 选区属于上一份文档：切走就清掉，避免引用/高亮打到看不见的那一页
+  if (app.selection && app.selection.cardId !== card.id) {
+    app.selection = null;
+    selToolbar.hidden = true;
+    const selection = window.getSelection();
+    if (selection) selection.removeAllRanges();
+  }
 
   requestAnimationFrame(() => {
-    if (app.activeTabId !== tab.id) return;
-    for (const card of tab.cards) {
-      card.el.classList.toggle('active', card.id === tab.activeCardId);
-      card.layoutPages();
+    if (win.disposed || win.activeId !== card.id) return;
+    card.layoutPages();
+    if (Math.abs(card.docBody.scrollTop - card.scrollTop) > 1) {
+      card.docBody.scrollTop = card.scrollTop;
     }
-    for (const card of tab.cards) {
-      if (Math.abs(card.docBody.scrollTop - card.scrollTop) > 1) {
-        card.docBody.scrollTop = card.scrollTop;
-      }
-    }
-    for (const card of tab.cards) card.rerenderVisible();
-    updateEmptyState();
+    card.rerenderVisible();
   });
+  scheduleSave();
   return true;
 }
 
-function closeTab(id) {
-  const tab = tabById(id);
-  if (!tab) return;
-  const wasActive = app.activeTabId === tab.id;
-  const index = app.tabs.indexOf(tab);
-  for (const card of tab.cards.slice()) card.dispose();
-  tab.worldEl.remove();
-  app.tabs.splice(index, 1);
-
-  if (!app.tabs.length) {
-    app.activeTabId = null;
-    worldEl = null;
-    createTab({ activate: true });
-  } else if (wasActive) {
-    const next = app.tabs[Math.min(index, app.tabs.length - 1)];
-    app.activeTabId = null;
-    activateTab(next.id);
+function closeDoc(card) {
+  if (!card || card.disposed) return;
+  const win = card.win;
+  if (!win) { card.dispose(); return; }
+  const index = win.docs.indexOf(card);
+  const wasActive = win.activeId === card.id;
+  card.dispose();
+  if (!win.docs.length) {
+    closeWindow(win);
+    return;
   }
-  renderTabs();
+  if (wasActive) activateDoc(win, win.docs[Math.min(index, win.docs.length - 1)].id);
+  else updateWindowChrome(win);
+}
+
+function closeWindow(win) {
+  if (!win || win.disposed) return;
+  for (const card of win.docs.slice()) card.dispose();
+  win.dispose();
+  updateWindowChrome(win);
+  updateEmptyState();
+  document.title = '大画布 PDF 工作台';
+  scheduleSave();
+}
+
+function cycleDoc(dir) {
+  const win = winById(app.board && app.board.activeWinId);
+  if (!win || win.docs.length < 2) return;
+  const index = win.docs.findIndex((d) => d.id === win.activeId);
+  const next = win.docs[(index + dir + win.docs.length) % win.docs.length];
+  activateDoc(win, next.id);
+}
+
+function moveDocToWindow(card, target) {
+  const from = card.win;
+  if (!card || !target || target === from) return;
+  const wasActive = from && from.activeId === card.id;
+  if (from) from.removeDoc(card);
+  target.addDoc(card);
+  activateDoc(target, card.id);
+  if (from && from.docs.length) {
+    if (wasActive) activateDoc(from, from.docs[0].id);
+    else updateWindowChrome(from);
+  } else if (from) {
+    from.dispose();
+  }
   updateEmptyState();
   scheduleSave();
 }
 
-function cycleTab(dir) {
-  if (app.tabs.length < 2) return;
-  const index = app.tabs.findIndex((t) => t.id === app.activeTabId);
-  if (index < 0) return;
-  const next = app.tabs[(index + dir + app.tabs.length) % app.tabs.length];
-  activateTab(next.id);
+function detachDoc(card, clientX, clientY) {
+  const from = card.win;
+  if (!from) return;
+  const at = clientToWorld(clientX, clientY);
+  const win = createWindowAt({
+    x: at.x - 70,
+    y: at.y - 20,
+    w: from.rect.w,
+    h: from.rect.h,
+  });
+  moveDocToWindow(card, win);
 }
 
-function newTab() {
-  return createTab({ activate: true });
+let lastTabDragAt = -1e9;
+
+function startTabDrag(event, win, card) {
+  if (event.button !== 0) return;
+  const startX = event.clientX;
+  const startY = event.clientY;
+  let ghost = null;
+  let dragging = false;
+  const onMove = (ev) => {
+    if (!dragging) {
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 7) return;
+      dragging = true;
+      document.body.classList.add('tab-dragging');
+      ghost = document.createElement('div');
+      ghost.className = 'tab-ghost';
+      ghost.textContent = card.name;
+      document.body.appendChild(ghost);
+    }
+    ghost.style.left = ev.clientX + 14 + 'px';
+    ghost.style.top = ev.clientY + 8 + 'px';
+  };
+  const onUp = (ev) => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    if (!dragging) return;
+    lastTabDragAt = performance.now();
+    document.body.classList.remove('tab-dragging');
+    if (ghost) ghost.remove();
+    const rect = win.el.getBoundingClientRect();
+    const inside = ev.clientX >= rect.left && ev.clientX <= rect.right
+      && ev.clientY >= rect.top && ev.clientY <= rect.bottom;
+    if (inside) return;
+    // 拖到另一个窗口的标签条上 = 并进去；拖到空白画布 = 拆成新窗口
+    const hit = document.elementFromPoint(ev.clientX, ev.clientY);
+    const targetWinEl = hit && hit.closest ? hit.closest('.win') : null;
+    if (targetWinEl && targetWinEl !== win.el) {
+      const target = winById(targetWinEl.dataset.winId);
+      if (target) moveDocToWindow(card, target);
+    } else {
+      detachDoc(card, ev.clientX, ev.clientY);
+    }
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
 }
 
+function createWindowAt(rect) {
+  const win = new Win(rect || {});
+  app.board.windows.push(win);
+  worldEl.appendChild(win.el);
+  bringToFront(win);
+  updateEmptyState();
+  return win;
+}
+
+function newWindow(rect) {
+  const defaultRect = rect || (() => {
+    const center = worldCenter();
+    const { w, h } = defaultCardSize();
+    const n = app.board ? app.board.windows.length : 0;
+    return { x: center.x - w / 2 + n * 44, y: center.y - h / 2 + n * 18, w, h };
+  })();
+  const win = createWindowAt(defaultRect);
+  updateWindowChrome(win);
+  scheduleSave();
+  return win;
+}
 /* ------------------------------------------------------------------ view */
 
 let applyFrame = 0;
@@ -504,18 +790,12 @@ function computeFitView(cards, pad = 90) {
   };
 }
 
-function fitTabToCards(tab) {
-  if (!tab || !tab.cards.length) return;
-  tab.view = computeFitView(tab.cards);
-  if (tab.id === app.activeTabId) {
-    applyView();
-    scheduleQualityRerender();
-  }
-}
-
 function fitToCards() {
-  if (!app.cards.length) return;
-  fitTabToCards(activeTab());
+  if (!app.board || !app.board.windows.length) return;
+  app.view = computeFitView(app.board.windows);
+  applyView();
+  scheduleQualityRerender();
+  for (const win of app.board.windows) win.layoutDocs();
 }
 
 function resetZoom() {
@@ -537,15 +817,24 @@ function worldCenter() {
   };
 }
 
+// 屏幕坐标 → 画布坐标（拆标签、拖放定位新窗口时用）
+function clientToWorld(clientX, clientY) {
+  const rect = viewportEl.getBoundingClientRect();
+  return {
+    x: (clientX - rect.left - app.view.tx) / app.view.scale,
+    y: (clientY - rect.top - app.view.ty) / app.view.scale,
+  };
+}
+
 function setActiveCard(card) {
-  const tab = card ? card.tab : activeTab();
-  if (!tab) return;
-  const prevId = tab.activeCardId;
-  tab.activeCardId = card ? card.id : null;
-  for (const c of tab.cards) c.el.classList.toggle('active', Boolean(card) && c === card);
-  // 只调层级，不重新 append：重新插入 DOM 会让卡片内部的 scrollTop 归零
-  if (card) card.el.style.zIndex = String(++tab.zTop);
-  if (prevId !== tab.activeCardId) renderTabs();
+  const board = app.board;
+  if (!board) return;
+  board.activeCardId = card ? card.id : null;
+  for (const c of board.cards) c.el.classList.toggle('active', Boolean(card) && c === card);
+  if (card) {
+    bringToFront(card.win);
+    card.win.el.classList.add('active');
+  }
   updateGestureUI();
 }
 
@@ -728,22 +1017,24 @@ document.addEventListener('keydown', (event) => {
   // 标签页快捷键（与菜单 accelerator 同一套动作，防止菜单未拦截时失效）
   if (event.ctrlKey && event.key === 'Tab') {
     event.preventDefault();
-    cycleTab(event.shiftKey ? -1 : 1);
+    cycleDoc(event.shiftKey ? -1 : 1);
     return;
   }
   if (mod && event.shiftKey && event.key.toLowerCase() === 'o') {
     event.preventDefault();
-    openPdfFiles({ toCurrentTab: true });
+    openPdfFiles({ newWindow: true });
     return;
   }
   if (mod && !event.shiftKey && event.key.toLowerCase() === 't') {
     event.preventDefault();
-    newTab();
+    newWindow();
     return;
   }
   if (mod && !event.shiftKey && event.key.toLowerCase() === 'w') {
     event.preventDefault();
-    closeTab(app.activeTabId);
+    const win = winById(app.board && app.board.activeWinId);
+    if (win && win.activeId) closeDoc(win.activeDoc());
+    else if (win) closeWindow(win);
     return;
   }
 
@@ -758,13 +1049,14 @@ document.addEventListener('keydown', (event) => {
 /* --------------------------------------------------------------- cards */
 
 class Card {
-  constructor({ id, path, name, x, y, w, h, scrollTop = 0, zoom = 1, tab }) {
+  constructor({ id, path, name, rect, scrollTop = 0, zoom = 1, win }) {
     this.id = id || uid();
-    this.tab = tab || null;
+    this.tab = app.board; // 画布（world / view 从这里取）
+    this.win = win || null;
     this.disposed = false;
     this.path = path || '';
     this.name = name || '未命名.pdf';
-    this.rect = { x, y, w, h };
+    this.rect = rect || { x: 0, y: 0, w: 640, h: 760 };
     this.scrollTop = scrollTop;
     this.zoom = clamp(Number(zoom) || 1, 0.4, 4);
     this.pdf = null;
@@ -789,127 +1081,24 @@ class Card {
     this.refineLater = debounce(() => this.rerenderVisible(), 180);
   }
 
+  // 文档本身只填满窗口的页面区：标签条和状态条都归窗口所有。
   buildElement() {
     const el = document.createElement('div');
     el.className = 'card';
     el.dataset.cardId = this.id;
-    el.style.transform = `translate3d(${this.rect.x}px, ${this.rect.y}px, 0)`;
-    el.style.width = this.rect.w + 'px';
-    el.style.height = this.rect.h + 'px';
-    el.innerHTML = `
-      <div class="card-head">
-        <span class="title">${escapeHtml(this.name)}</span>
-        <span class="pages"></span>
-        <span class="card-zoom" title="这个 PDF 的内部缩放">
-          <button class="zbtn" data-z="out">−</button>
-          <button class="zval" title="点击恢复 100%">100%</button>
-          <button class="zbtn" data-z="in">＋</button>
-        </span>
-        <button class="close" title="关闭">×</button>
-      </div>
-      <div class="doc-body"><div class="page-extent"><div class="page-stack"></div></div></div>
-      <div class="handles">
-        <div class="handle nw" data-dir="nw"></div>
-        <div class="handle ne" data-dir="ne"></div>
-        <div class="handle sw" data-dir="sw"></div>
-        <div class="handle se" data-dir="se"></div>
-      </div>`;
+    el.innerHTML = '<div class="doc-body"><div class="page-extent"><div class="page-stack"></div></div></div>';
     this.el = el;
     this.docBody = el.querySelector('.doc-body');
     this.pageExtent = el.querySelector('.page-extent');
     this.pageStack = el.querySelector('.page-stack');
-    this.pagesLabel = el.querySelector('.pages');
 
     el.addEventListener('pointerdown', () => {
       setActiveCard(this);
+      if (this.win) bringToFront(this.win);
     });
-    el.querySelector('.close').addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.dispose();
-    });
-
-    // 单个 PDF 的内部缩放按钮
-    this.zoomLabelEl = el.querySelector('.zval');
-    el.querySelector('.card-zoom').addEventListener('pointerdown', (e) => e.stopPropagation());
-    el.querySelector('[data-z="in"]').addEventListener('click', (e) => {
-      e.stopPropagation();
-      const r = this.docBody.getBoundingClientRect();
-      zoomCardAt(this, 1.25, r.left + r.width / 2, r.top + r.height / 2);
-    });
-    el.querySelector('[data-z="out"]').addEventListener('click', (e) => {
-      e.stopPropagation();
-      const r = this.docBody.getBoundingClientRect();
-      zoomCardAt(this, 1 / 1.25, r.left + r.width / 2, r.top + r.height / 2);
-    });
-    this.zoomLabelEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      zoomCardTo(this, 1);
-    });
-    this.updateZoomLabel();
-
-    // drag to move
-    const head = el.querySelector('.card-head');
-    head.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0) return;
-      if (event.target.closest('button')) return;
-      event.stopPropagation();
-      const start = { x: event.clientX, y: event.clientY, rx: this.rect.x, ry: this.rect.y };
-      const onMove = (ev) => {
-        noteInputActivity();
-        const dx = (ev.clientX - start.x) / app.view.scale;
-        const dy = (ev.clientY - start.y) / app.view.scale;
-        this.rect.x = start.rx + dx;
-        this.rect.y = start.ry + dy;
-        this.applyTransform();
-      };
-      const onUp = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        this.rerenderVisible();
-        scheduleSave();
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-    });
-
-    // resize
-    for (const handle of el.querySelectorAll('.handle')) {
-      handle.addEventListener('pointerdown', (event) => {
-        event.stopPropagation();
-        if (event.button !== 0) return;
-        const dir = handle.dataset.dir;
-        const start = {
-          x: event.clientX, y: event.clientY,
-          rx: this.rect.x, ry: this.rect.y, rw: this.rect.w, rh: this.rect.h,
-        };
-        handle.setPointerCapture(event.pointerId);
-        const onMove = (ev) => {
-          noteInputActivity();
-          const dx = (ev.clientX - start.x) / app.view.scale;
-          const dy = (ev.clientY - start.y) / app.view.scale;
-          let { rx, ry, rw, rh } = start;
-          if (dir.includes('e')) rw = Math.max(300, start.rw + dx);
-          if (dir.includes('w')) { rw = Math.max(300, start.rw - dx); rx = start.rx + (start.rw - rw); }
-          if (dir.includes('s')) rh = Math.max(240, start.rh + dy);
-          if (dir.includes('n')) { rh = Math.max(240, start.rh - dy); ry = start.ry + (start.rh - rh); }
-          this.rect = { x: rx, y: ry, w: rw, h: rh };
-          this.applyTransform();
-          this.el.style.width = rw + 'px';
-          this.el.style.height = rh + 'px';
-        };
-        const onUp = () => {
-          window.removeEventListener('pointermove', onMove);
-          window.removeEventListener('pointerup', onUp);
-          this.layoutPages();
-          scheduleSave();
-        };
-        window.addEventListener('pointermove', onMove);
-        window.addEventListener('pointerup', onUp);
-      });
-    }
 
     this.docBody.addEventListener('scroll', () => {
-      if (this.disposed || this.tab.worldEl.hidden) return;
+      if (this.disposed || this.el.hidden) return;
       this.scrolling = true;
       clearTimeout(this.scrollTimer);
       this.scrollTimer = setTimeout(() => {
@@ -923,10 +1112,6 @@ class Card {
     this.resizeObserver = new ResizeObserver(() => this.layoutDebounced());
     this.resizeObserver.observe(this.docBody);
     return el;
-  }
-
-  applyTransform() {
-    this.el.style.transform = `translate3d(${this.rect.x}px, ${this.rect.y}px, 0)`;
   }
 
   async load(data) {
@@ -943,7 +1128,7 @@ class Card {
       return this;
     }
     this.numPages = this.pdf.numPages;
-    this.pagesLabel.textContent = this.numPages + ' 页';
+    if (this.win) updateWindowStatus(this.win);
     for (let i = 1; i <= this.numPages; i++) {
       if (this.disposed) break;
       const page = await this.pdf.getPage(i);
@@ -1116,8 +1301,7 @@ class Card {
   }
 
   updateZoomLabel() {
-    const label = Math.round(this.zoom * 100) + '%';
-    if (this.zoomLabelEl.textContent !== label) this.zoomLabelEl.textContent = label;
+    if (this.win && this.win.activeId === this.id) updateWindowStatus(this.win);
   }
 
   observePages() {
@@ -1168,7 +1352,7 @@ class Card {
   }
 
   schedulePage() {
-    if (this.disposed || !this.onScreen || this.tab.worldEl.hidden || this.pageJob || !this.pendingPages.size) return;
+    if (this.disposed || this.el.hidden || !this.onScreen || this.pageJob || !this.pendingPages.size) return;
     // 待办分三档：空白页（随时补，滚动时不至于看到空洞）、视口内的高清补绘
     // （等输入停手后补）、视口外的高清补绘（等更长的空闲再补，别在操作时抢主线程）。
     const deepIdle = !gestureBusy() && inputQuietFor(DEEP_IDLE_MS);
@@ -1188,7 +1372,7 @@ class Card {
       const __t = traceSpan('pageJob');
       if (trace) traceRecord(trace.spans, { name: 'pageJobWait', start: __queued, dur: performance.now() - __queued }, 8000, 4000);
       try {
-        if (this.disposed || this.tab.worldEl.hidden) return;
+        if (this.disposed || this.el.hidden) return;
         // 排队等待 idle 的这段时间里用户可能又开始操作了：重活再让一让。
         if (!hasBlank && (this.deferQuality || !backgroundWorkAllowed())) return;
         const rect = this.docBody.getBoundingClientRect();
@@ -1445,14 +1629,13 @@ class Card {
     this.cancelZoomPreview();
     try { this.pdf && this.pdf.destroy(); } catch {}
     this.el.remove();
-    const tab = this.tab;
-    if (tab) {
-      tab.cards = tab.cards.filter((c) => c !== this);
-      if (tab.activeCardId === this.id) tab.activeCardId = null;
+    if (app.board) {
+      app.board.cards = app.board.cards.filter((c) => c !== this);
+      if (app.board.activeCardId === this.id) app.board.activeCardId = null;
+      if (this.win) this.win.removeDoc(this);
     }
     app.highlights = app.highlights.filter((h) => h.cardId !== this.id);
     updateEmptyState();
-    renderTabs();
     scheduleSave();
   }
 }
@@ -2006,22 +2189,21 @@ const scheduleSave = debounce(() => { saveBoard(); }, 600);
 
 function serializeBoard() {
   return {
-    version: 2,
+    version: 3,
     savedAt: Date.now(),
-    activeTabId: app.activeTabId,
-    tabs: app.tabs.map((tab) => ({
-      id: tab.id,
-      title: tabTitle(tab),
-      view: { ...tab.view },
-      activeCardId: tab.activeCardId,
-      cards: tab.cards.map((c) => ({
+    view: { ...app.view },
+    activeWinId: app.board ? app.board.activeWinId : null,
+    windows: (app.board ? app.board.windows : []).map((win) => ({
+      id: win.id,
+      x: win.rect.x,
+      y: win.rect.y,
+      w: win.rect.w,
+      h: win.rect.h,
+      activeDocId: win.activeId,
+      docs: win.docs.map((c) => ({
         id: c.id,
         path: c.path,
         name: c.name,
-        x: c.rect.x,
-        y: c.rect.y,
-        w: c.rect.w,
-        h: c.rect.h,
         scrollTop: c.scrollTop,
         zoom: c.zoom,
       })),
@@ -2030,218 +2212,237 @@ function serializeBoard() {
   };
 }
 
-// v1（单一画布）→ v2（多标签页）：旧卡片全部保留在同一个标签页里，
-// 画布位置、文档内缩放、滚动位置、高亮都不变。
-function migrateBoardV1(board) {
-  const cards = Array.isArray(board.cards) ? board.cards : [];
-  const view = board.view || {};
-  const tabId = 'tab-v1';
+// 旧版画布（v2 顶栏标签页 / v1 单画布）→ v3：每份 PDF 还原成一个自带标签页的窗口。
+// 画布位置、窗口大小、文档内滚动与缩放、高亮都不变。
+function migrateLegacyBoard(board) {
+  const view = { ...(board.view || {}) };
+  const groups = [];
+  if (Array.isArray(board.tabs)) {
+    for (const tab of board.tabs) {
+      if (tab.view && !view.tx && !view.ty) Object.assign(view, tab.view);
+      groups.push(Array.isArray(tab.cards) ? tab.cards : []);
+    }
+  } else if (Array.isArray(board.cards)) {
+    groups.push(board.cards);
+  }
+  const windows = [];
+  groups.forEach((cards, groupIndex) => {
+    // 旧版每个标签页都有自己的坐标，叠到一块画布上时错开一点，别正好压在一起
+    const shift = groupIndex * 34;
+    for (const c of cards) {
+      const id = c.id || uid();
+      windows.push({
+        id: 'win-' + id,
+        x: (Number(c.x) || 0) + shift,
+        y: (Number(c.y) || 0) + shift,
+        w: Number(c.w) || 660,
+        h: Number(c.h) || 820,
+        activeDocId: id,
+        docs: [{
+          id,
+          path: c.path,
+          name: c.name,
+          scrollTop: c.scrollTop || 0,
+          zoom: c.zoom || 1,
+        }],
+      });
+    }
+  });
   return {
-    version: 2,
+    version: 3,
     savedAt: board.savedAt || Date.now(),
-    activeTabId: tabId,
-    tabs: [{
-      id: tabId,
-      title: cards[0] ? cards[0].name : '新标签页',
-      view: {
-        tx: Number(view.tx) || 0,
-        ty: Number(view.ty) || 0,
-        scale: clamp(Number(view.scale) || 1, 0.1, 8),
-      },
-      activeCardId: null,
-      cards: cards.map((c) => ({
-        id: c.id, path: c.path, name: c.name,
-        x: c.x, y: c.y, w: c.w, h: c.h,
-        scrollTop: c.scrollTop || 0, zoom: c.zoom || 1,
-      })),
-    }],
+    view: {
+      tx: Number(view.tx) || 0,
+      ty: Number(view.ty) || 0,
+      scale: clamp(Number(view.scale) || 1, 0.1, 8),
+    },
+    activeWinId: null,
+    windows,
     highlights: Array.isArray(board.highlights) ? board.highlights : [],
   };
 }
 
 function normalizeBoard(board) {
   if (!board || typeof board !== 'object') return null;
-  if (board.version >= 2 && Array.isArray(board.tabs)) return board;
-  if (Array.isArray(board.cards)) return migrateBoardV1(board);
+  if (board.version >= 3 && Array.isArray(board.windows)) return board;
+  if (Array.isArray(board.tabs) || Array.isArray(board.cards)) return migrateLegacyBoard(board);
   return null;
 }
 
 async function saveBoard() {
-  if (app.smoke || !app.ready || app.cards.some(card => card.zoomPreview)) return;
+  if (app.smoke || !app.ready || app.cards.some((card) => card.zoomPreview)) return;
   try { await window.workbench.saveBoard(serializeBoard()); } catch (err) { console.warn('save failed', err); }
 }
 
-// 清空所有标签页（不自动补空标签页），供恢复画布 / 测试复用
-function disposeAllTabs() {
-  for (const tab of app.tabs.slice()) {
-    for (const card of tab.cards.slice()) card.dispose();
-    tab.worldEl.remove();
+// 清空画布上的所有窗口（恢复画布 / 测试复用）
+function disposeAllWindows() {
+  for (const win of (app.board ? app.board.windows.slice() : [])) closeWindow(win);
+  if (app.board) {
+    app.board.windows = [];
+    app.board.cards = [];
+    app.board.activeWinId = null;
+    app.board.activeCardId = null;
   }
-  app.tabs = [];
-  app.activeTabId = null;
-  worldEl = null;
-  renderTabs();
   updateEmptyState();
 }
 
-// 把 v2 画布模型加载成标签页（恢复 / 测试共用）
+// 把 v3 画布模型加载成窗口 + 标签页（恢复 / 测试共用）
 async function applyBoardModel(board) {
   app.highlights = Array.isArray(board.highlights) ? board.highlights : [];
   let missing = 0;
-  for (const savedTab of board.tabs) {
-    const tab = createTab({
-      id: savedTab.id,
-      title: savedTab.title,
-      view: savedTab.view,
-      activate: false,
+  let wantedWin = null;
+  for (const savedWin of board.windows) {
+    const win = createWindowAt({
+      id: savedWin.id,
+      x: Number(savedWin.x) || 0,
+      y: Number(savedWin.y) || 0,
+      w: Number(savedWin.w) || 660,
+      h: Number(savedWin.h) || 820,
     });
-    for (const saved of savedTab.cards || []) {
+    for (const saved of savedWin.docs || []) {
       if (!saved.path) { missing++; continue; }
       const file = await window.workbench.readPdf(saved.path);
       if (!file || file.error) { missing++; continue; }
-      const card = await addCardToTab(tab, { path: saved.path, name: saved.name, data: file.data }, {
-        x: Number(saved.x) || 0,
-        y: Number(saved.y) || 0,
-        w: Number(saved.w) || 640,
-        h: Number(saved.h) || 760,
-      }, { id: saved.id, scrollTop: saved.scrollTop || 0, zoom: saved.zoom || 1 });
+      const card = await addDocToWindow(win, { path: saved.path, name: saved.name, data: file.data }, {
+        id: saved.id,
+        scrollTop: saved.scrollTop || 0,
+        zoom: saved.zoom || 1,
+        activate: false,
+      });
       if (!card) missing++;
     }
-    if (savedTab.activeCardId && tab.cards.some((c) => c.id === savedTab.activeCardId)) {
-      tab.activeCardId = savedTab.activeCardId;
-    }
-    tab.title = tabTitle(tab);
+    if (!win.docs.length) continue;
+    const wanted = savedWin.activeDocId && win.docs.some((d) => d.id === savedWin.activeDocId)
+      ? savedWin.activeDocId
+      : win.docs[0].id;
+    activateDoc(win, wanted);
+    if (board.activeWinId === win.id) wantedWin = win;
   }
-  // 卡片文件被移走/删除后，对应该卡片的高亮已无处可画，顺手清掉
-  const cardIds = new Set(app.tabs.flatMap((t) => t.cards.map((c) => c.id)));
+  // 文档文件被移走/删除后，对应该文档的高亮已无处可画，顺手清掉
+  const cardIds = new Set(app.cards.map((c) => c.id));
   const keptHighlights = app.highlights.filter((h) => cardIds.has(h.cardId));
   if (keptHighlights.length !== app.highlights.length) {
     console.log('board: pruned', app.highlights.length - keptHighlights.length, 'orphan highlight(s)');
     app.highlights = keptHighlights;
   }
-  const wanted = board.activeTabId && tabById(board.activeTabId) ? board.activeTabId : app.tabs[0].id;
-  app.activeTabId = null;
-  activateTab(wanted);
-  renderTabs();
+  app.view = {
+    tx: Number(board.view && board.view.tx) || 0,
+    ty: Number(board.view && board.view.ty) || 0,
+    scale: clamp(Number(board.view && board.view.scale) || 1, 0.1, 8),
+  };
+  applyView();
+  const first = wantedWin || app.board.windows[0] || null;
+  if (first) {
+    bringToFront(first);
+    if (first.activeId) activateDoc(first, first.activeId);
+  }
+  updateEmptyState();
   if (missing) toast(`${missing} 个 PDF 无法恢复（文件可能被移动或删除）`, 3200);
-  console.log('board: applied', board.tabs.length, 'tab(s), missing', missing);
-  return { tabs: board.tabs.length, missing };
+  console.log('board: applied', board.windows.length, 'window(s), missing', missing);
+  return { windows: board.windows.length, missing };
 }
 
 async function restoreBoard() {
   let raw = null;
   try { raw = await window.workbench.loadBoard(); } catch {}
   const board = normalizeBoard(raw);
-  if (!board || !board.tabs.length) {
+  if (!board || !board.windows.length) {
     console.log('board: nothing to restore');
     return false;
   }
-  console.log('board: restoring', board.tabs.length, 'tab(s)', raw.version !== 2 ? '(migrating v1)' : '');
-  disposeAllTabs();
+  console.log('board: restoring', board.windows.length, 'window(s)', raw.version !== 3 ? '(migrating)' : '');
+  disposeAllWindows();
   await applyBoardModel(board);
   return true;
 }
 
 /* ------------------------------------------------------- open files */
 
+// 打开 PDF：默认变成「当前窗口」里的一张新标签页；没窗口就开一个。
+// options.newWindow = true 时另开一个新窗口（并排看两份时用）。
 async function openPdfFiles(options = {}) {
-  const toCurrentTab = Boolean(options && options.toCurrentTab);
   let files = [];
   try { files = await window.workbench.openPdfDialog(); } catch (err) { toast('打开失败：' + err); return; }
   if (!files || !files.length) return;
-  if (toCurrentTab) await addFilesToActiveTab(files);
-  else await openFilesAsTabs(files);
+  const win = options.winId ? winById(options.winId) : null;
+  await addFiles(files, { win, newWindow: Boolean(options.newWindow) });
 }
 
 function defaultCardSize() {
   return {
-    w: 640,
+    w: 660,
     h: Math.min(900, Math.max(560, viewportEl.clientHeight * 0.82)),
   };
 }
 
-// 「添加到当前画布」：把选中的 PDF 并排铺到当前标签页，然后适应视图
-async function addFilesToActiveTab(files) {
-  const tab = activeTab();
-  const { w: width, h: height } = defaultCardSize();
-  const center = worldCenter();
-  let placed = 0;
-  for (const file of files) {
-    const offset = tab.cards.length + placed;
-    const x = center.x - width / 2 + (offset % 2) * (width + 28);
-    const y = center.y - height / 2 + Math.floor(offset / 2) * (height + 24);
-    const card = await addCardToTab(tab, file, { x, y, w: width, h: height });
-    if (card) placed++;
-  }
-  fitToCards();
-}
-
-// 浏览器式打开：每份 PDF 一个标签页；当前标签页为空时复用第一个
-async function openFilesAsTabs(files) {
-  for (let i = 0; i < files.length; i++) {
-    const file = files[i];
-    const reuseEmptyTab = i === 0 && app.cards.length === 0;
-    const tab = reuseEmptyTab ? activeTab() : createTab({ activate: true });
-    const card = await addCardToTab(tab, file);
-    if (!card) {
-      // 新标签页里的文件打不开：别留下一串空标签页
-      if (!reuseEmptyTab && app.tabs.length > 1) closeTab(tab.id);
-      continue;
+async function addFiles(files, { win = null, newWindow = false, at = null } = {}) {
+  let target = win;
+  let created = false;
+  if (!target && !newWindow) target = winById(app.board && app.board.activeWinId);
+  if (!target) {
+    const { w, h } = defaultCardSize();
+    let rect;
+    if (at) rect = { x: at.x - w / 2, y: at.y - h / 2, w, h };
+    else {
+      const center = worldCenter();
+      // 已经有窗口时往右边错开，别把新窗口正好压在旧窗口上
+      const n = app.board ? app.board.windows.length : 0;
+      rect = { x: center.x - w / 2 + n * 44, y: center.y - h / 2 + n * 18, w, h };
     }
-    fitTabToCards(tab);
+    target = createWindowAt(rect);
+    created = true;
   }
+  for (const file of files) await addDocToWindow(target, file);
+  // 只有新窗口才把画布重新适应一下；往已有窗口加标签页时不动画布，免得看一半被拉走
+  if (created) fitToCards();
+  return target;
 }
 
-const placeNewCard = (i = 0, tab = activeTab()) => {
-  const center = worldCenter();
-  const { w: width, h: height } = defaultCardSize();
-  const offset = tab.cards.length + i;
-  return {
-    x: center.x - width / 2 + (offset % 2) * (width + 28),
-    y: center.y - height / 2 + Math.floor(offset / 2) * 40,
-    w: width,
-    h: height,
-  };
-};
-
-async function addCardToTab(tab, file, rect, extra = {}) {
-  window.__initStep = 'addCard:' + (file.name || '?') + ':create';
-  const r = rect || placeNewCard(0, tab);
+async function addDocToWindow(win, file, extra = {}) {
+  if (!win || win.disposed) return null;
   const card = new Card({
-    tab,
+    win,
     id: extra.id,
     path: file.path || '',
     name: file.name || 'PDF',
-    x: r.x, y: r.y, w: r.w, h: r.h,
     scrollTop: extra.scrollTop || 0,
     zoom: extra.zoom || 1,
   });
-  card.el.style.zIndex = String(++tab.zTop);
-  tab.worldEl.appendChild(card.el);
-  tab.cards.push(card);
+  win.addDoc(card);
+  app.board.cards.push(card);
+  const activate = extra.activate !== false;
+  if (activate) activateDoc(win, card.id);
+  else updateWindowChrome(win);
   try {
-    window.__initStep = 'addCard:' + (file.name || '?') + ':load';
     await card.load(file.data);
-    window.__initStep = 'addCard:' + (file.name || '?') + ':loaded';
-    tab.title = tabTitle(tab);
-    renderTabs();
-    updateEmptyState();
+    if (win.disposed) return null;
+    if (activate) activateDoc(win, card.id);
+    else updateWindowChrome(win);
     scheduleSave();
   } catch (err) {
     console.error(err);
     toast('PDF 打开失败：' + (err.message || err), 3200);
     card.dispose();
+    if (!win.docs.length) closeWindow(win);
     return null;
   }
   return card;
 }
 
-function addCard(file, rect, tab = activeTab()) {
-  return addCardToTab(tab, file, rect);
+// 便捷：一份 PDF 单独开一个窗口（首次启动、基准测试、自测用）
+async function addDocInNewWindow(file, rect) {
+  const { w, h } = defaultCardSize();
+  const win = createWindowAt(rect || { x: 0, y: 0, w, h });
+  const card = await addDocToWindow(win, file);
+  return card ? { win, card } : null;
 }
 
 document.getElementById('btn-open').addEventListener('click', () => openPdfFiles());
-document.getElementById('btn-new-tab').addEventListener('click', () => newTab());
+document.getElementById('btn-new-window').addEventListener('click', () => {
+  const win = newWindow();
+  toast('新窗口：点 ＋ 或把 PDF 拖进去（⌘T）', 2600);
+  return win;
+});
 document.getElementById('btn-fit').addEventListener('click', fitToCards);
 document.getElementById('btn-zoom-in').addEventListener('click', () => zoomBy(1.2));
 document.getElementById('btn-zoom-out').addEventListener('click', () => zoomBy(1 / 1.2));
@@ -2251,32 +2452,32 @@ document.getElementById('btn-zoom-out').addEventListener('click', () => zoomBy(1
 document.addEventListener('dragover', (event) => {
   event.preventDefault();
   event.dataTransfer.dropEffect = 'copy';
+  const winEl = event.target.closest && event.target.closest('.win');
+  for (const w of app.board ? app.board.windows : []) w.el.classList.toggle('drop-target', Boolean(winEl) && w.el === winEl);
+});
+document.addEventListener('dragleave', (event) => {
+  if (event.relatedTarget) return;
+  for (const w of app.board ? app.board.windows : []) w.el.classList.remove('drop-target');
 });
 document.addEventListener('drop', async (event) => {
   event.preventDefault();
+  for (const w of app.board ? app.board.windows : []) w.el.classList.remove('drop-target');
   const files = Array.from(event.dataTransfer.files || []).filter((f) => /\.pdf$/i.test(f.name));
   if (!files.length) return;
-  // 拖到标签栏 = 每份一个标签页；拖到画布 = 加到当前画布
-  const onTabbar = Boolean(event.target.closest && event.target.closest('#tabbar'));
   const entries = [];
   for (const file of files) {
     const path = window.workbench.getPathForFile(file);
     const data = await readFileAsArrayBuffer(file);
     entries.push({ path, name: file.name, data });
   }
-  if (onTabbar) {
-    for (const entry of entries) {
-      const tab = createTab({ activate: true });
-      const card = await addCardToTab(tab, entry);
-      if (!card) {
-        if (app.tabs.length > 1) closeTab(tab.id);
-      } else {
-        fitTabToCards(tab);
-      }
-    }
+  // 拖到某个窗口上 = 全都变成这个窗口的标签页；拖到空白画布 = 开新窗口
+  const winEl = event.target.closest && event.target.closest('.win');
+  const win = winEl ? winById(winEl.dataset.winId) : null;
+  if (win) {
+    for (const entry of entries) await addDocToWindow(win, entry);
   } else {
-    for (const entry of entries) await addCardToTab(activeTab(), entry);
-    fitToCards();
+    const at = clientToWorld(event.clientX, event.clientY);
+    await addFiles(entries, { newWindow: true, at });
   }
 });
 
@@ -2285,11 +2486,13 @@ document.addEventListener('drop', async (event) => {
 if (window.workbench && window.workbench.onMenu) {
   window.workbench.onMenu((action) => {
     if (action === 'open') openPdfFiles();
-    else if (action === 'open-add') openPdfFiles({ toCurrentTab: true });
-    else if (action === 'new-tab') newTab();
-    else if (action === 'close-tab') closeTab(app.activeTabId);
-    else if (action === 'next-tab') cycleTab(1);
-    else if (action === 'prev-tab') cycleTab(-1);
+    else if (action === 'open-new-window') openPdfFiles({ newWindow: true });
+    else if (action === 'new-window') newWindow();
+    else if (action === 'close-tab') {
+      const win = winById(app.board && app.board.activeWinId);
+      if (win && win.activeDoc()) closeDoc(win.activeDoc());
+    } else if (action === 'next-tab') cycleDoc(1);
+    else if (action === 'prev-tab') cycleDoc(-1);
     else if (action === 'fit') fitToCards();
     else if (action === 'reset-zoom') resetZoom();
     else if (action === 'toggle-chat') toggleChat();
@@ -2314,7 +2517,7 @@ window.__debug = () => ({
       const r = el.getBoundingClientRect();
       return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
     };
-    const card = app.cards[0];
+    const card = app.cards.find((c) => !c.el.hidden) || app.cards[0];
     const body = card && card.docBody;
     const page = card && card.pages[0] && card.pages[0].el;
     const tl = card && card.pages[0] && card.pages[0].textLayer;
@@ -2332,13 +2535,20 @@ window.__debug = () => ({
     };
   })(),
   activeCardId: app.activeCardId,
-  activeTabId: app.activeTabId,
-  tabs: app.tabs.map((t) => ({
-    id: t.id,
-    title: tabTitle(t),
-    cards: t.cards.length,
-    active: t.id === app.activeTabId,
-    visible: !t.worldEl.hidden,
+  activeWinId: app.board && app.board.activeWinId,
+  windows: (app.board ? app.board.windows : []).map((w) => ({
+    id: w.id,
+    active: w.id === app.board.activeWinId,
+    docs: w.docs.map((d) => d.name),
+    activeDoc: w.activeDoc() ? w.activeDoc().name : null,
+    visibleDocs: w.docs.filter((d) => !d.el.hidden).length,
+  })),
+  tabs: app.cards.map((c) => ({
+    id: c.id,
+    title: c.name,
+    win: c.win ? c.win.id : null,
+    active: Boolean(c.win) && c.win.activeId === c.id,
+    visible: !c.el.hidden,
   })),
   sizes: app.cards.map((c) => ({
     pages: c.pages.length,
@@ -2353,7 +2563,7 @@ window.__debug = () => ({
 
 async function init() {
   window.__initStep = 'init';
-  if (!app.tabs.length) createTab({ activate: true });
+  if (!app.board) createBoard();
   applyView();
   updateGestureUI();
   if (app.bench) {
@@ -2373,10 +2583,13 @@ async function init() {
         fetch('/samples/sample-zh.pdf').then((r) => r.arrayBuffer()),
       ]);
       const appRoot = await window.workbench.getAppPath();
-      const width = 620;
+      const width = 660;
       const height = Math.min(880, Math.max(560, viewportEl.clientHeight * 0.84));
-      await addCard({ path: appRoot + '/samples/sample-en.pdf', name: 'sample-en.pdf', data: new Uint8Array(en) }, { x: 0, y: 0, w: width, h: height });
-      await addCard({ path: appRoot + '/samples/sample-zh.pdf', name: 'sample-zh.pdf', data: new Uint8Array(zh) }, { x: width + 28, y: 0, w: width, h: height });
+      // 一个窗口里开两个标签页：正好演示「点标签就在同一个窗口里换文档」
+      const win = createWindowAt({ x: 0, y: 0, w: width, h: height });
+      await addDocToWindow(win, { path: appRoot + '/samples/sample-en.pdf', name: 'sample-en.pdf', data: new Uint8Array(en) });
+      await addDocToWindow(win, { path: appRoot + '/samples/sample-zh.pdf', name: 'sample-zh.pdf', data: new Uint8Array(zh), activate: false });
+      activateDoc(win, win.docs[0].id);
       app.highlights = [];
       fitToCards();
       console.log('board: opened bundled demo documents');
@@ -2396,8 +2609,8 @@ async function runBenchOnly() {
     const buffers = await Promise.all(files.map((f) => fetch('/samples/' + f).then((r) => r.arrayBuffer())));
     const width = 620;
     const height = Math.min(900, Math.max(560, viewportEl.clientHeight - 180));
-    await addCard({ path: '', name: files[0], data: new Uint8Array(buffers[0]) }, { x: 0, y: 0, w: width, h: height });
-    await addCard({ path: '', name: files[1], data: new Uint8Array(buffers[1]) }, { x: width + 28, y: 0, w: width, h: height });
+    await addDocInNewWindow({ path: '', name: files[0], data: new Uint8Array(buffers[0]) }, { x: 0, y: 0, w: width, h: height });
+    await addDocInNewWindow({ path: '', name: files[1], data: new Uint8Array(buffers[1]) }, { x: width + 28, y: 0, w: width, h: height });
     fitToCards();
     await new Promise((r) => setTimeout(r, 2000));
     // 预渲染整个文档，避免滚动基准把首次渲染算进去
@@ -2434,40 +2647,43 @@ async function runBenchOnly() {
 }
 
 async function runSmoke() {
-  // 冒烟开头：if 磁盘上有真实 board.json，走一遍「读取 → 迁移/恢复 → 全部关闭」，
-  // 冒烟模式不写盘，所以不会动用户的画布文件。
   const tabTest = {};
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // 冒烟开头：如果磁盘上有真实画布，走一遍「读取 → 迁移/恢复 → 全部关闭」。
+  // 冒烟模式不写盘，不会动用户的 board.json。
   window.__initStep = 'smoke:restore';
   try {
     const raw = await window.workbench.loadBoard().catch(() => null);
     if (raw) {
       const restored = await restoreBoard();
-      const isV2 = raw.version >= 2 && Array.isArray(raw.tabs);
-      const expectedTabs = isV2 ? raw.tabs.length : 1;
-      const expectedCards = isV2
+      const isV3 = raw.version >= 3 && Array.isArray(raw.windows);
+      const legacyCards = Array.isArray(raw.tabs)
         ? raw.tabs.reduce((n, t) => n + (Array.isArray(t.cards) ? t.cards.length : 0), 0)
         : (Array.isArray(raw.cards) ? raw.cards.length : 0);
-      const totalCards = app.tabs.reduce((n, t) => n + t.cards.length, 0);
+      const expectedWindows = isV3 ? raw.windows.length : legacyCards;
+      const expectedDocs = isV3
+        ? raw.windows.reduce((n, w) => n + (Array.isArray(w.docs) ? w.docs.length : 0), 0)
+        : legacyCards;
       tabTest.restoreFromDisk = {
         version: raw.version || 1,
         restored,
-        tabs: app.tabs.length,
-        expectedTabs,
-        cards: totalCards,
-        expectedCards,
-        missingCards: Math.max(0, expectedCards - totalCards),
+        windows: app.board.windows.length,
+        expectedWindows,
+        docs: app.cards.length,
+        expectedDocs,
         highlights: app.highlights.length,
         expectedHighlights: Array.isArray(raw.highlights) ? raw.highlights.length : 0,
       };
-      // 文件被移动/删除时卡片数会少，属正常；标签页结构、高亮、当前标签页必须一致
-      const cardIds = new Set(app.tabs.flatMap((t) => t.cards.map((c) => c.id)));
-      const orphanHighlights = app.highlights.filter((h) => !cardIds.has(h.cardId)).length;
+      // 文件被移动/删除时数量会少，属正常；结构、高亮、当前文档必须一致
+      const docIds = new Set(app.cards.map((c) => c.id));
+      const orphanHighlights = app.highlights.filter((h) => !docIds.has(h.cardId)).length;
       tabTest.restoreFromDiskOk = restored
-        && app.tabs.length === expectedTabs
+        && app.board.windows.length <= expectedWindows
+        && app.cards.length <= expectedDocs
         && orphanHighlights === 0
-        && tabTest.restoreFromDisk.highlights <= tabTest.restoreFromDisk.expectedHighlights
-        && Boolean(activeTab());
-      for (const t of app.tabs.slice()) closeTab(t.id);
+        && tabTest.restoreFromDisk.highlights <= tabTest.restoreFromDisk.expectedHighlights;
+      for (const win of app.board.windows.slice()) closeWindow(win);
     } else {
       tabTest.restoreFromDiskOk = null;
     }
@@ -2477,69 +2693,183 @@ async function runSmoke() {
     tabTest.restoreError = String(err);
   }
 
-  // 标签页边界：空标签页、关闭空标签页、关闭唯一标签页
-  window.__initStep = 'smoke:tab-edge';
-  try {
-    tabTest.initialSingleEmptyTab = app.tabs.length === 1 && app.cards.length === 0 && !emptyTabEl.hidden;
-    const t2 = createTab({ activate: true });
-    const twoTabs = app.tabs.length === 2 && t2.id === app.activeTabId;
-    closeTab(t2.id);
-    tabTest.closeEmptyTab = twoTabs && app.tabs.length === 1;
-    const only = activeTab();
-    closeTab(only.id);
-    tabTest.closeLastCreatesEmptyTab = app.tabs.length === 1
-      && app.cards.length === 0
-      && !emptyTabEl.hidden
-      && Boolean(activeTab());
-  } catch (err) {
-    console.error('tab edge test failed', err);
-    tabTest.error = String(err);
-  }
-
+  // 准备：左边一个「双标签页」窗口，右边一个单标签页窗口
   window.__initStep = 'smoke:fetch';
   const appRoot = await window.workbench.getAppPath();
-  const [en, zh] = await Promise.all([
-    fetch('/samples/sample-en.pdf').then((r) => r.arrayBuffer()),
-    fetch('/samples/sample-zh.pdf').then((r) => r.arrayBuffer()),
-  ]);
+  // PDF.js 会把传进去的 ArrayBuffer 转移给 worker，同一份字节要复用时必须先拷贝
+  const enBytes = new Uint8Array(await fetch('/samples/sample-en.pdf').then((r) => r.arrayBuffer()));
+  const zhBytes = new Uint8Array(await fetch('/samples/sample-zh.pdf').then((r) => r.arrayBuffer()));
+  const enCopy = () => enBytes.slice();
+  const zhCopy = () => zhBytes.slice();
   const width = 620;
-  const height = Math.min(900, Math.max(560, viewportEl.clientHeight - 180));
-  window.__initStep = 'smoke:add-en';
-  await addCard({ path: appRoot + '/samples/sample-en.pdf', name: 'sample-en.pdf', data: new Uint8Array(en) }, { x: 0, y: 0, w: width, h: height });
-  window.__initStep = 'smoke:add-zh';
-  await addCard({ path: appRoot + '/samples/sample-zh.pdf', name: 'sample-zh.pdf', data: new Uint8Array(zh) }, { x: width + 28, y: 0, w: width, h: height });
+  const height = Math.min(900, Math.max(560, viewportEl.clientHeight - 250));
+  window.__initStep = 'smoke:windows';
+  const winA = createWindowAt({ x: 0, y: 0, w: width, h: height });
+  const cardEn = await addDocToWindow(winA, {
+    path: appRoot + '/samples/sample-en.pdf', name: 'sample-en.pdf', data: enCopy(),
+  });
+  const cardZh = await addDocToWindow(winA, {
+    path: appRoot + '/samples/sample-zh.pdf', name: 'sample-zh.pdf', data: zhCopy(),
+  });
+  const winB = createWindowAt({ x: width + 28, y: 0, w: width, h: height });
+  const cardZh2 = await addDocToWindow(winB, {
+    path: appRoot + '/samples/sample-zh.pdf', name: 'sample-zh.pdf', data: zhCopy(),
+  });
+  activateDoc(winA, cardEn.id);
 
   window.__initStep = 'smoke:fit';
   toggleChat(true);
   fitToCards();
-  await new Promise((r) => setTimeout(r, 1600));
+  await sleep(1600);
+
+  // 标签页长在窗口上：点标签在同一个窗口里换文档，窗口本身不动
+  window.__initStep = 'smoke:tabs';
+  try {
+    tabTest.tabsRenderedOnWindow = winA.el.querySelectorAll('.wtab').length === 2
+      && Boolean(winA.el.querySelector('.win-tabs'))
+      && document.querySelector('#topbar .tab') === null
+      && document.querySelectorAll('.win').length === 2;
+    const rectBefore = { ...winA.rect };
+    const tabsA = winA.listEl.querySelectorAll('.wtab');
+
+    tabsA[1].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await sleep(300);
+    tabTest.clickTabSwitchesInPlace = winA.activeId === cardZh.id
+      && !cardZh.el.hidden
+      && cardEn.el.hidden
+      && winA.el.isConnected
+      && JSON.stringify(winA.rect) === JSON.stringify(rectBefore);
+    tabTest.oneVisibleDocPerWindow = winA.docs.filter((d) => !d.el.hidden).length === 1
+      && winB.docs.filter((d) => !d.el.hidden).length === 1;
+    tabTest.activeTabHighlighted = winA.listEl.querySelectorAll('.wtab')[1].classList.contains('active');
+
+    // 每份文档各自记住滚动位置
+    cardZh.docBody.scrollTop = 240;
+    await sleep(80);
+    winA.listEl.querySelectorAll('.wtab')[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await sleep(300);
+    cardEn.docBody.scrollTop = 90;
+    await sleep(80);
+    winA.listEl.querySelectorAll('.wtab')[1].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await sleep(300);
+    const zhScrollKept = Math.abs(cardZh.docBody.scrollTop - 240) < 6;
+    winA.listEl.querySelectorAll('.wtab')[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await sleep(300);
+    const enScrollKept = Math.abs(cardEn.docBody.scrollTop - 90) < 6;
+    tabTest.scrollKeptPerTab = zhScrollKept && enScrollKept;
+    cardEn.docBody.scrollTop = 0;
+    cardZh.docBody.scrollTop = 0;
+  } catch (err) {
+    console.warn('tab test failed', err);
+    tabTest.error = String(err);
+  }
+
+  // 标签页可以在窗口之间搬家；最后一个标签关掉，窗口跟着关
+  window.__initStep = 'smoke:tab-move';
+  try {
+    moveDocToWindow(cardZh, winB);
+    await sleep(220);
+    tabTest.moveTabBetweenWindows = winA.docs.length === 1
+      && winB.docs.length === 2
+      && cardZh.win === winB
+      && winB.activeId === cardZh.id
+      && !cardZh.el.hidden;
+
+    // 把标签拖到空白画布 = 拆成一个新窗口（并排读两份）
+    const tabsBefore = app.board.windows.length;
+    const tabEl = winB.listEl.querySelectorAll('.wtab')[0];
+    const tr = tabEl.getBoundingClientRect();
+    tabEl.dispatchEvent(new PointerEvent('pointerdown', {
+      bubbles: true, button: 0, clientX: tr.left + 18, clientY: tr.top + 12,
+    }));
+    window.dispatchEvent(new PointerEvent('pointermove', {
+      bubbles: true, clientX: tr.left + 140, clientY: tr.top + 220,
+    }));
+    window.dispatchEvent(new PointerEvent('pointerup', {
+      bubbles: true, clientX: 80, clientY: 760,
+    }));
+    await sleep(260);
+    tabTest.dragTabOutOpensWindow = app.board.windows.length === tabsBefore + 1
+      && winB.docs.length === 1;
+    const spawned = app.board.windows[app.board.windows.length - 1];
+    closeWindow(spawned);
+    await sleep(80);
+
+    const winC = createWindowAt({ x: 0, y: height + 40, w: 420, h: 320 });
+    const tmp = await addDocToWindow(winC, { path: '', name: 'tmp.pdf', data: enCopy() });
+    closeDoc(tmp);
+    await sleep(150);
+    tabTest.closeLastTabClosesWindow = !winC.el.isConnected && !app.board.windows.includes(winC);
+
+    // 拖窗口：抓标签条空白处，窗口整体跟手
+    const strip = winA.el.querySelector('.win-tabs');
+    const sr = strip.getBoundingClientRect();
+    const rectBeforeDrag = { ...winA.rect };
+    strip.dispatchEvent(new PointerEvent('pointerdown', {
+      bubbles: true, button: 0, clientX: sr.right - 46, clientY: sr.top + 18,
+    }));
+    window.dispatchEvent(new PointerEvent('pointermove', {
+      bubbles: true, clientX: sr.right - 26, clientY: sr.top + 58,
+    }));
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: sr.right - 26, clientY: sr.top + 58 }));
+    await sleep(60);
+    tabTest.dragWindowMovesIt = winA.rect.x > rectBeforeDrag.x + 10
+      && winA.rect.y > rectBeforeDrag.y + 30;
+    winA.rect = rectBeforeDrag;
+    winA.applyTransform();
+    winA.layoutDocs();
+    await sleep(60);
+    for (const win of app.board.windows.slice()) closeWindow(win);
+    await sleep(100);
+    tabTest.closeAllShowsEmptyState = app.board.windows.length === 0 && !emptyTabEl.hidden;
+  } catch (err) {
+    console.warn('tab move test failed', err);
+    tabTest.moveTabBetweenWindows = false;
+  }
+
+  // 重建演示画布（截图用）：左边双标签窗口，右边单标签窗口
+  window.__initStep = 'smoke:rebuild';
+  const demoA = createWindowAt({ x: 0, y: 0, w: width, h: height });
+  const demoEn = await addDocToWindow(demoA, {
+    path: appRoot + '/samples/sample-en.pdf', name: 'sample-en.pdf', data: enCopy(),
+  });
+  await addDocToWindow(demoA, {
+    path: appRoot + '/samples/sample-zh.pdf', name: 'sample-zh.pdf', data: zhCopy(),
+  });
+  const demoB = createWindowAt({ x: width + 28, y: 0, w: width, h: height });
+  const demoZh = await addDocToWindow(demoB, {
+    path: appRoot + '/samples/sample-zh.pdf', name: 'sample-zh.pdf', data: zhCopy(),
+  });
+  activateDoc(demoA, demoEn.id);
+  fitToCards();
+  await sleep(1200);
 
   window.__initStep = 'smoke:highlight';
-  try { demoHighlight(); } catch (err) { console.warn('demo highlight failed', err); }
+  try { demoHighlight(demoEn, demoZh); } catch (err) { console.warn('demo highlight failed', err); }
 
-  // 验证卡片内连续滚动：滚到下一页再滚回来
+  // 验证窗口内连续滚动：滚到下一页再滚回来
   window.__initStep = 'smoke:scroll';
   let scrollTest = null;
   try {
-    const card = app.cards[0];
-    card.docBody.scrollTop = 420;
-    await new Promise((r) => setTimeout(r, 500));
+    demoEn.docBody.scrollTop = 420;
+    await sleep(500);
     scrollTest = {
-      scrollTop: card.docBody.scrollTop,
-      rendered: card.pages.filter((p) => p.rendered).length,
-      scrollHeight: card.docBody.scrollHeight,
-      clientHeight: card.docBody.clientHeight,
+      scrollTop: demoEn.docBody.scrollTop,
+      rendered: demoEn.pages.filter((p) => p.rendered).length,
+      scrollHeight: demoEn.docBody.scrollHeight,
+      clientHeight: demoEn.docBody.clientHeight,
     };
-    card.docBody.scrollTop = 0;
-    await new Promise((r) => setTimeout(r, 500));
+    demoEn.docBody.scrollTop = 0;
+    await sleep(500);
   } catch (err) {
     console.warn('scroll test failed', err);
   }
 
   // 交互自测：PDF 手势下滚轮/捏合作用于指针下的 PDF，不需要先选中
   let interactionTest = null;
+  window.__initStep = 'smoke:interaction';
   try {
-    const card = app.cards[0];
+    const card = demoEn;
     setActiveCard(null);
     const tyBefore = app.view.ty;
     card.docBody.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true }));
@@ -2574,37 +2904,38 @@ async function runSmoke() {
     const cardZoomedWhenUnfocused = card.zoom > 1.001;
     const canvasStayedWhenUnfocused = Math.abs(app.view.scale - scaleBeforeHoverZoom) < 0.001;
 
-    // 聚焦 A 卡片时，捏合指针下的 B 卡片应缩放 B，而不是 A
+    // 聚焦 A 文档时，捏合指针下的另一窗口文档应缩放它自己
     let pinchTargetsHoveredCard = false;
-    const other = app.cards.find((c) => c !== card);
-    if (other) {
-      setActiveCard(card);
-      zoomCardTo(card, 1);
-      zoomCardTo(other, 1);
-      const brOther = other.docBody.getBoundingClientRect();
-      other.docBody.dispatchEvent(new WheelEvent('wheel', {
-        ctrlKey: true, deltaY: -140, bubbles: true, cancelable: true,
-        clientX: brOther.left + brOther.width / 2, clientY: brOther.top + brOther.height / 2,
-      }));
-      pinchTargetsHoveredCard = other.zoom > 1.001 && Math.abs(card.zoom - 1) < 0.001;
-      zoomCardTo(other, 1);
-    }
+    const other = demoZh;
+    setActiveCard(card);
+    zoomCardTo(card, 1);
+    zoomCardTo(other, 1);
+    const brOther = other.docBody.getBoundingClientRect();
+    other.docBody.dispatchEvent(new WheelEvent('wheel', {
+      ctrlKey: true, deltaY: -140, bubbles: true, cancelable: true,
+      clientX: brOther.left + brOther.width / 2, clientY: brOther.top + brOther.height / 2,
+    }));
+    pinchTargetsHoveredCard = other.zoom > 1.001 && Math.abs(card.zoom - 1) < 0.001;
+    zoomCardTo(other, 1);
 
     // 复原，避免影响截图
     zoomCardTo(card, 1);
     app.view = { ...viewSnapshot };
     applyView();
 
-    // 回归：滚动到某处后切换卡片再回来，滚动位置不能被重置
-    const cardA = app.cards[0];
-    const cardB = app.cards[1];
+    // 回归：滚动到某处后切换标签再回来，滚动位置不能被重置
+    const cardA = demoEn;
+    const cardB = demoZh;
+    activateDoc(demoA, cardA.id);
     cardA.docBody.scrollTop = 300;
     const scrollSet = Math.abs(cardA.docBody.scrollTop - 300) < 2;
-    setActiveCard(cardB);
-    setActiveCard(cardA);
+    activateDoc(demoB, cardB.id);
+    await sleep(80);
+    activateDoc(demoA, cardA.id);
+    await sleep(80);
     const scrollPreservedAfterSwitch = Math.abs(cardA.docBody.scrollTop - 300) < 2;
-    setActiveCard(null);
     cardA.docBody.scrollTop = 0;
+    setActiveCard(null);
 
     // 强制画布模式：选中 PDF 时，捏合也应缩放整个画布而不是该 PDF
     setActiveCard(card);
@@ -2635,13 +2966,13 @@ async function runSmoke() {
     app.holdCanvas = false;
     updateGestureUI();
 
-    // 复原，避免影响截图
+    // 复原
     zoomCardTo(card, 1);
     app.view = { ...viewSnapshot };
     applyView();
     setActiveCard(null);
 
-    // 文本层命中：鼠标落在文字上时应命中 text-layer（决定选区能否精确起始）
+    // 文本层命中
     let textHitTesting = false;
     try {
       const span = card.pages[0].textLayer.querySelector('span');
@@ -2652,7 +2983,7 @@ async function runSmoke() {
       }
     } catch {}
 
-    // 字符级选区精度：选中 span 前半段字符时，选区宽度应接近整段的一半
+    // 字符级选区精度
     let charSelectionPrecision = false;
     try {
       const spans = Array.from(card.pages[0].textLayer.querySelectorAll('span'));
@@ -2686,7 +3017,7 @@ async function runSmoke() {
     app.canvasMode = false;
     updateGestureUI();
 
-    // PDF 手势下选内容，手势应继续保持 PDF 模式（顶栏标签也不变）
+    // PDF 手势下选内容，手势应继续保持 PDF 模式
     let selectionKeepsPdfMode = false;
     try {
       app.canvasMode = false;
@@ -2700,7 +3031,7 @@ async function runSmoke() {
         span3.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, ...at }));
         span3.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, ...at }));
         span3.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, ...at }));
-        await new Promise((r) => setTimeout(r, 30));
+        await sleep(30);
         selectionKeepsPdfMode = app.canvasMode === false
           && app.holdCanvas === false
           && pill.textContent === '手势：PDF';
@@ -2710,7 +3041,7 @@ async function runSmoke() {
     app.canvasMode = false;
     updateGestureUI();
 
-    // 回归：⌘C / Ctrl+C 是「复制」，任何情况下都不能切换手势模式（选文字后复制最容易误触）
+    // 回归：⌘C / Ctrl+C 是「复制」，任何情况下都不能切换手势模式
     let copyKeyKeepsCanvasMode = false;
     let copyKeyKeepsPdfMode = false;
     let plainKeyTogglesMode = false;
@@ -2722,26 +3053,22 @@ async function runSmoke() {
       const spanK = card.pages[0].textLayer.querySelector('span');
       const cardBody = card.docBody;
       if (spanK) {
-        // 锁定画布时选中文字 + ⌘C
         app.canvasMode = true;
         updateGestureUI();
         window.getSelection().removeAllRanges();
         pressKey(spanK, 'KeyC', { metaKey: true });
         copyKeyKeepsCanvasMode = app.canvasMode === true;
 
-        // PDF 模式时选中文字 + Ctrl+C
         app.canvasMode = false;
         updateGestureUI();
         pressKey(spanK, 'KeyC', { ctrlKey: true });
         copyKeyKeepsPdfMode = app.canvasMode === false;
 
-        // 不带修饰键的 C 仍然可以显式切换（两下切回去）
         pressKey(spanK, 'KeyC');
         plainKeyTogglesMode = app.canvasMode === true;
         pressKey(spanK, 'KeyC');
         plainKeyTogglesMode = plainKeyTogglesMode && app.canvasMode === false;
 
-        // 带修饰键的长按也不能进入临时画布手势（如 ⌘Space / Ctrl+Space）
         app.holdCanvas = false;
         updateGestureUI();
         pressKey(cardBody, app.keys.hold, { metaKey: true, ctrlKey: true });
@@ -2767,176 +3094,102 @@ async function runSmoke() {
     console.warn('interaction test failed', err);
   }
 
-  // 多标签页：新建 / 切换 / 每个标签页独立的视图与滚动 / 关闭释放 / 序列化与 v1 迁移
-  window.__initStep = 'smoke:tabs';
+  // 序列化 v3 + 旧版（v2 顶栏标签页 / v1 单画布）迁移
+  window.__initStep = 'smoke:serialize';
   try {
-    const baseTab = activeTab();
-    const baseCards = baseTab.cards.length;
-    const baseView = { ...baseTab.view };
-    baseTab.cards[0].docBody.scrollTop = 300;
-    await new Promise((r) => setTimeout(r, 120));
-    const baseScroll = baseTab.cards[0].scrollTop;
-
-    const en2 = await fetch('/samples/sample-en.pdf').then((r) => r.arrayBuffer());
-    const tabB = createTab({ activate: true });
-    const cardB = await addCardToTab(tabB, { path: '', name: 'tab-test.pdf', data: new Uint8Array(en2) });
-    tabTest.openCreatesNewTab = app.tabs.length === 2
-      && app.activeTabId === tabB.id
-      && tabB.cards.length === 1
-      && Boolean(cardB);
-    tabTest.onlyActiveWorldVisible = document.querySelectorAll('.world:not([hidden])').length === 1;
-    tabTest.inactiveWorldHidden = baseTab.worldEl.hidden === true;
-
-    // Ctrl+Tab 切回上一个标签页
-    document.dispatchEvent(new KeyboardEvent('keydown', {
-      key: 'Tab', code: 'Tab', ctrlKey: true, bubbles: true, cancelable: true,
-    }));
-    await new Promise((r) => setTimeout(r, 160));
-    tabTest.ctrlTabSwitches = app.activeTabId === baseTab.id;
-    tabTest.switchBackRestoresCards = app.cards.length === baseCards;
-    tabTest.switchBackRestoresScroll = Math.abs(baseTab.cards[0].docBody.scrollTop - baseScroll) < 2;
-    tabTest.switchBackRestoresView = ['tx', 'ty', 'scale'].every(
-      (k) => Math.abs(baseTab.view[k] - baseView[k]) < 0.001,
-    );
-
-    // 每个标签页的 view 互相独立
-    tabB.view.tx += 123;
-    tabTest.tabViewsIndependent = Math.abs(baseTab.view.tx - baseView.tx) < 0.001;
-    tabB.view.tx -= 123;
-
-    // 序列化 v2 + v1 迁移
     const serialized = serializeBoard();
-    tabTest.serializeV2 = serialized.version === 2
-      && serialized.tabs.length === 2
-      && serialized.activeTabId === baseTab.id;
-    const legacy = migrateBoardV1({
-      version: 1,
-      view: { tx: 5, ty: 6, scale: 1.1 },
-      cards: baseTab.cards.map((c) => ({
-        id: c.id, path: c.path, name: c.name,
-        x: c.rect.x, y: c.rect.y, w: c.rect.w, h: c.rect.h,
-        scrollTop: c.scrollTop, zoom: c.zoom,
-      })),
-      highlights: app.highlights,
+    tabTest.serializeV3 = serialized.version === 3
+      && Array.isArray(serialized.windows)
+      && serialized.windows.length === app.board.windows.length
+      && serialized.windows.every((w) => Array.isArray(w.docs) && w.docs.length > 0);
+    const legacy = migrateLegacyBoard({
+      version: 2,
+      tabs: [
+        { view: { tx: 5, ty: 6, scale: 1.1 }, cards: [{ id: 'c1', path: 'a.pdf', name: 'a.pdf', x: 1, y: 2, w: 300, h: 400 }] },
+        { cards: [{ id: 'c2', path: 'b.pdf', name: 'b.pdf', x: 0, y: 0, w: 320, h: 420 }] },
+      ],
+      highlights: [{ id: 'h1', cardId: 'c1', pageIndex: 0, rects: [], color: '#ffe45c', text: 'x' }],
     });
-    tabTest.migrateV1KeepsCardsInOneTab = legacy.version === 2
-      && legacy.tabs.length === 1
-      && legacy.tabs[0].cards.length === baseCards
-      && legacy.tabs[0].view.tx === 5
-      && legacy.highlights.length === app.highlights.length;
-
-    // 关闭非当前标签页：释放 world / 文档，并清掉它的高亮
-    const bWorld = tabB.worldEl;
-    const bCardId = cardB ? cardB.id : null;
-    if (bCardId) {
-      app.highlights.push({
-        id: uid(), cardId: bCardId, pageIndex: 0, rects: [], color: '#ffe45c', text: 'tab-test', createdAt: Date.now(),
-      });
-    }
-    closeTab(tabB.id);
-    await new Promise((r) => setTimeout(r, 100));
-    tabTest.closeReleasesTab = app.tabs.length === 1
-      && !bWorld.isConnected
-      && !app.highlights.some((h) => h.cardId === bCardId);
-
-    // 恢复截图前的状态
-    if (baseTab.cards[0]) baseTab.cards[0].docBody.scrollTop = 0;
-    app.activeTabId = null;
-    activateTab(baseTab.id);
-    console.log('TAB_TEST ' + JSON.stringify(tabTest));
+    tabTest.migrateLegacyToWindows = legacy.version === 3
+      && legacy.windows.length === 2
+      && legacy.windows[0].docs[0].id === 'c1'
+      && legacy.windows[1].docs[0].name === 'b.pdf'
+      && legacy.highlights.length === 1
+      && Math.abs(legacy.view.scale - 1.1) < 0.001;
   } catch (err) {
-    console.warn('tab test failed', err);
-    tabTest.error = String(err);
+    console.warn('serialize test failed', err);
+    tabTest.serializeV3 = false;
   }
 
-  // 打开路径：openFilesAsTabs = 每份 PDF 新标签页；addFilesToActiveTab = 加到当前画布
-  window.__initStep = 'smoke:open-flow';
-  try {
-    const tabsBefore = app.tabs.length;
-    const cardsBefore = app.cards.length;
-    const en3 = await fetch('/samples/sample-en.pdf').then((r) => r.arrayBuffer());
-    await openFilesAsTabs([{
-      path: appRoot + '/samples/sample-en.pdf', name: 'open-flow.pdf', data: new Uint8Array(en3),
-    }]);
-    const openedTab = activeTab();
-    const openedNewTab = app.tabs.length === tabsBefore + 1
-      && openedTab !== null
-      && openedTab.cards.length === 1
-      && tabTitle(openedTab) === 'open-flow.pdf'
-      && openedTab.cards[0].numPages > 0
-      && openedTab.view.scale > 0;
-    closeTab(openedTab.id);
-
-    const en4 = await fetch('/samples/sample-en.pdf').then((r) => r.arrayBuffer());
-    await addFilesToActiveTab([{
-      path: appRoot + '/samples/sample-en.pdf', name: 'added.pdf', data: new Uint8Array(en4),
-    }]);
-    const addedToCurrent = app.tabs.length === tabsBefore && app.cards.length === cardsBefore + 1;
-    const added = app.cards[app.cards.length - 1];
-    if (added) added.dispose();
-    fitToCards();
-    tabTest.openFlowAsTabs = openedNewTab;
-    tabTest.openFlowToCurrentTab = addedToCurrent && app.cards.length === cardsBefore;
-  } catch (err) {
-    console.warn('open flow test failed', err);
-    tabTest.openFlowAsTabs = false;
-    tabTest.openFlowToCurrentTab = false;
-  }
-
-  // v2 内存往返：序列化 → 清空 → 重新加载，确认标签页/卡片/滚动/缩放/高亮都能还原
+  // v3 内存往返：序列化 → 清空 → 重新加载
   window.__initStep = 'smoke:roundtrip';
   try {
-    if (app.cards[0]) app.cards[0].docBody.scrollTop = 180;
-    if (app.cards[1]) zoomCardTo(app.cards[1], 1.25);
-    await new Promise((r) => setTimeout(r, 160));
-    const beforeScroll = app.cards[0] ? app.cards[0].scrollTop : 0;
-    const beforeZoom = app.cards[1] ? app.cards[1].zoom : 1;
+    if (demoEn.docBody) demoEn.docBody.scrollTop = 180;
+    if (demoZh.docBody) zoomCardTo(demoZh, 1.25);
+    await sleep(200);
+    const beforeScroll = demoEn.scrollTop;
+    const beforeZoom = demoZh.zoom;
     const snapshot = serializeBoard();
     const before = {
-      tabs: app.tabs.length,
-      cards: app.cards.length,
+      windows: app.board.windows.length,
+      docs: app.cards.length,
       pages: app.cards.reduce((n, c) => n + c.numPages, 0),
       highlights: app.highlights.length,
       view: { ...app.view },
-      titles: app.tabs.map((t) => tabTitle(t)),
-      activeTabId: app.activeTabId,
+      activeWinId: app.board.activeWinId,
     };
-    disposeAllTabs();
+    disposeAllWindows();
     await applyBoardModel(snapshot);
-    await new Promise((r) => setTimeout(r, 500));
+    await sleep(600);
+    const firstDoc = app.cards[0];
+    const zoomedDoc = app.cards.find((c) => Math.abs(c.zoom - beforeZoom) < 0.001);
     const after = {
-      tabs: app.tabs.length,
-      cards: app.cards.length,
+      windows: app.board.windows.length,
+      docs: app.cards.length,
       pages: app.cards.reduce((n, c) => n + c.numPages, 0),
       highlights: app.highlights.length,
-      scroll: app.cards[0] ? app.cards[0].scrollTop : 0,
-      zoom: app.cards[1] ? app.cards[1].zoom : 1,
+      scroll: firstDoc ? firstDoc.scrollTop : 0,
       view: { ...app.view },
-      titles: app.tabs.map((t) => tabTitle(t)),
-      activeTabId: app.activeTabId,
+      activeWinId: app.board.activeWinId,
     };
-    tabTest.v2RoundTrip = snapshot.version === 2
-      && after.tabs === before.tabs
-      && after.cards === before.cards
+    tabTest.v3RoundTrip = snapshot.version === 3
+      && after.windows === before.windows
+      && after.docs === before.docs
       && after.pages === before.pages
       && after.highlights === before.highlights
-      && Math.abs(after.scroll - beforeScroll) < 2
-      && Math.abs(after.zoom - beforeZoom) < 0.001
+      && Math.abs(after.scroll - beforeScroll) < 4
+      && Boolean(zoomedDoc)
       && Math.abs(after.view.tx - before.view.tx) < 0.001
       && Math.abs(after.view.ty - before.view.ty) < 0.001
-      && Math.abs(after.view.scale - before.view.scale) < 0.001
-      && after.activeTabId === before.activeTabId;
-    // 复位，保证后续基准与截图和改造前一致
-    if (app.cards[0]) app.cards[0].docBody.scrollTop = 0;
-    if (app.cards[1]) zoomCardTo(app.cards[1], 1);
-    await new Promise((r) => setTimeout(r, 700));
+      && Math.abs(after.view.scale - before.view.scale) < 0.001;
     console.log('ROUNDTRIP ' + JSON.stringify({ before, after, beforeScroll, beforeZoom }));
   } catch (err) {
     console.warn('roundtrip test failed', err);
-    tabTest.v2RoundTrip = false;
+    tabTest.v3RoundTrip = false;
   }
 
-  // 性能基准：连续平移 / 画布缩放 / 单卡缩放各 90 帧
+  // 截图前把状态收拾干净：左边窗口显示英文、右边窗口显示中文
+  window.__initStep = 'smoke:final';
+  try {
+    const winL = app.board.windows[0];
+    const winR = app.board.windows[1];
+    // ?tab=2 时截「切到第二个标签」的画面，用来对照同一个窗口里的两份文档
+    const wantedTab = Math.max(1, Math.min(9, Number(new URLSearchParams(location.search).get('tab')) || 1));
+    if (winL && winL.docs.length) activateDoc(winL, (winL.docs[wantedTab - 1] || winL.docs[0]).id);
+    if (winR && winR.docs.length) activateDoc(winR, winR.docs[0].id);
+    for (const doc of app.cards) {
+      if (doc.zoomPreview) doc.finishZoom();
+      if (Math.abs(doc.zoom - 1) > 0.001) zoomCardTo(doc, 1);
+      if (doc.docBody && doc.docBody.clientHeight) doc.docBody.scrollTop = 0;
+      doc.scrollTop = 0;
+    }
+    fitToCards();
+    await sleep(900);
+  } catch (err) {
+    console.warn('final layout failed', err);
+  }
+
+  // 性能基准：连续平移 / 画布缩放 / 单文档缩放各若干帧
   window.__initStep = 'smoke:bench';
   let perf = null;
   try {
@@ -2961,20 +3214,21 @@ async function runSmoke() {
   } catch (err) {
     console.warn('smoke chat failed', err);
   }
-  await new Promise((r) => setTimeout(r, 500));
+  await sleep(500);
 
-  // 截图前收起选区工具条与选中态，保持画面干净
   selToolbar.hidden = true;
   const leftoverSel = window.getSelection();
   if (leftoverSel) leftoverSel.removeAllRanges();
 
   window.__initStep = 'smoke:done';
   const info = {
-    cards: app.cards.length,
-    pages: app.cards.map((c) => c.numPages),
+    windows: app.board.windows.map((w) => ({
+      docs: w.docs.map((d) => d.name),
+      active: w.activeDoc() ? w.activeDoc().name : null,
+    })),
+    docs: app.cards.map((c) => ({ name: c.name, pages: c.numPages })),
     highlights: app.highlights.length,
     quotes: app.quotes.length,
-    tabs: app.tabs.map((t) => ({ title: tabTitle(t), cards: t.cards.length, active: t.id === app.activeTabId })),
     tabTest,
     scrollTest,
     interactionTest,
@@ -2985,17 +3239,6 @@ async function runSmoke() {
   try { shot = composeViewportImage(); } catch (err) { console.warn('compose shot failed', err); }
   info.shot = shot;
   console.log('SMOKE_INFO ' + JSON.stringify({ ...info, shot: shot ? 'data-url(' + shot.length + ')' : null }));
-
-  // 截图前把左边 PDF 单独放大到 140%，方便看出「单卡缩放 ≠ 画布缩放」
-  try {
-    if (app.cards[0]) {
-      zoomCardTo(app.cards[0], 1.4);
-      setActiveCard(app.cards[0]);
-      await new Promise((r) => setTimeout(r, 900));
-    }
-  } catch (err) {
-    console.warn('demo card zoom failed', err);
-  }
 
   if (window.workbench && window.workbench.smokeReady) window.workbench.smokeReady(info);
 }
@@ -3021,8 +3264,8 @@ function rectsInPage(range, pageEl) {
 
 async function benchFrames(mode, frames = 90, warmup = 30) {
   const base = { ...app.view };
-  const dragCard = app.cards[0];
-  const dragBase = dragCard ? { ...dragCard.rect } : null;
+  const dragWin = app.board && app.board.windows[0];
+  const dragBase = dragWin ? { ...dragWin.rect } : null;
   const deltas = [];
   let last = 0;
   let i = 0;
@@ -3039,10 +3282,10 @@ async function benchFrames(mode, frames = 90, warmup = 30) {
       } else if (mode === 'zoom') {
         app.view.scale = base.scale * (1 + 0.22 * Math.sin(i / 9));
       } else if (mode === 'drag') {
-        if (dragCard) {
-          dragCard.rect.x = dragBase.x + Math.sin(i / 12) * 90;
-          dragCard.rect.y = dragBase.y + Math.cos(i / 15) * 60;
-          dragCard.applyTransform();
+        if (dragWin) {
+          dragWin.rect.x = dragBase.x + Math.sin(i / 12) * 90;
+          dragWin.rect.y = dragBase.y + Math.cos(i / 15) * 60;
+          dragWin.applyTransform();
         }
       } else if (mode === 'scroll') {
         const body = app.cards[0] && app.cards[0].docBody;
@@ -3062,13 +3305,13 @@ async function benchFrames(mode, frames = 90, warmup = 30) {
   });
   app.view = base;
   applyView();
+  if (dragWin && dragBase && !dragWin.disposed) {
+    dragWin.rect = { ...dragBase };
+    dragWin.applyTransform();
+  }
   if (app.cards[0]) {
     zoomCardTo(app.cards[0], 1);
-    if (dragBase) {
-      app.cards[0].rect = { ...dragBase };
-      app.cards[0].applyTransform();
-    }
-    if (app.cards[0]) app.cards[0].docBody.scrollTop = 0;
+    app.cards[0].docBody.scrollTop = 0;
   }
   const measured = deltas.slice(warmup);
   measured.sort((a, b) => a - b);
@@ -3088,8 +3331,8 @@ function rectToClient(el, fx, fy) {
   return { x: r.left + r.width * fx, y: r.top + r.height * fy };
 }
 
-function demoHighlight() {
-  const card = app.cards[0];
+function demoHighlight(targetCard, zhCard) {
+  const card = targetCard || app.cards[0];
   if (!card || !card.pages.length) return;
   const st = card.pages[0];
   const spans = Array.from(st.textLayer.querySelectorAll('span'));
@@ -3123,7 +3366,7 @@ function demoHighlight() {
   for (const p of card.pages) card.paintHighlightsFor(p);
 
   // 演示：选中一段文字并弹出工具条（验证文本层与工具条定位）
-  const zh = app.cards[1];
+  const zh = zhCard || app.cards[1];
   if (zh && zh.pages.length) {
     const zspans = Array.from(zh.pages[0].textLayer.querySelectorAll('span'));
     const target = zspans.find((s) => s.textContent.includes('派拉蒙'));

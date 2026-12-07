@@ -12,42 +12,36 @@
     <div id="worlds"></div>
 
     <header id="topbar">
-      <div class="topbar-row tabs-row">
-        <div class="brand">
-          <span class="logo">▦</span>
-          <span>大画布 · PDF 工作台</span>
-          <span class="ver">v0.1</span>
-        </div>
-        <nav id="tabbar" aria-label="标签页">
-          <div id="tabs" role="tablist"></div>
-          <button id="btn-new-tab" title="新建标签页（⌘T）" aria-label="新建标签页">＋</button>
-        </nav>
+      <div class="brand">
+        <span class="logo">▦</span>
+        <span>大画布 · PDF 工作台</span>
+        <span class="ver">v0.1</span>
       </div>
-      <div class="topbar-row">
-        <div class="actions">
-          <button id="btn-open" class="primary">打开 PDF</button>
-          <button id="btn-fit">适应窗口</button>
-          <button id="btn-chat">AI 对话</button>
-        </div>
-        <button id="gesture-pill" title="手势模式">手势：画布</button>
-        <div class="zoom">
-          <button id="btn-zoom-out" title="缩小">−</button>
-          <span id="zoom-label">100%</span>
-          <button id="btn-zoom-in" title="放大">＋</button>
-          <button id="btn-settings" title="AI 设置">⚙︎</button>
-        </div>
+      <div class="actions">
+        <button id="btn-open" class="primary">打开 PDF</button>
+        <button id="btn-new-window">新窗口</button>
+        <button id="btn-fit">适应窗口</button>
+        <button id="btn-chat">AI 对话</button>
+      </div>
+      <span class="topbar-gap"></span>
+      <button id="gesture-pill" title="手势模式">手势：画布</button>
+      <div class="zoom">
+        <button id="btn-zoom-out" title="缩小">−</button>
+        <span id="zoom-label">100%</span>
+        <button id="btn-zoom-in" title="放大">＋</button>
+        <button id="btn-settings" title="AI 设置">⚙︎</button>
       </div>
     </header>
 
     <div id="empty-tab" hidden>
       <div class="empty-tab-card">
         <div class="empty-tab-icon">▤</div>
-        <p>这个标签页是空的</p>
-        <p class="empty-tab-sub">把 PDF 拖进来，或按 ⌘O 打开；拖到上方标签栏可以新开一个标签页</p>
+        <p>画布还是空的</p>
+        <p class="empty-tab-sub">把 PDF 拖进来，或按 ⌘O 打开。每一份 PDF 会成为一个带标签页的窗口，之后打开的文件默认加到同一个窗口的标签里。</p>
       </div>
     </div>
 
-    <div id="hint">⌘T 新建标签页 · 拖入 PDF 加到当前画布（拖到标签栏则新建标签页）· 双指捏合缩放 · 划词高亮/引用</div>
+    <div id="hint">标签页就在 PDF 页面上方：点标签在同一个窗口里换文档 · 拖着标签往外放 = 拆成并排窗口 · 双指捏合缩放 · 划词高亮/引用</div>
     <div id="toast" hidden></div>
   </div>
 
