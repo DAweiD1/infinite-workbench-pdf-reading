@@ -1,5 +1,5 @@
 #!/bin/bash
-# 双击启动「大画布 PDF 工作台」
+# 双击启动「无限工作台 · PDF 阅读工作台」
 set -e
 cd "$(dirname "$0")"
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""生成《大画布 PDF 工作台》推荐架构图。"""
+"""生成《无限工作台 · PDF 阅读工作台》推荐架构图。"""
 import os
 from PIL import Image, ImageDraw, ImageFont
 
@@ -62,7 +62,7 @@ def card(x, y, w, h, title, sub, color, fill="#FFFFFF"):
 
 
 # ── 标题 ──────────────────────────────────────────────
-text((60, 40), "大画布 PDF 工作台 · 推荐架构（v1）", 44, INK)
+text((60, 40), "无限工作台 · PDF 阅读工作台 · 推荐架构（v1）", 44, INK)
 text((60, 96), "一个 Electron 主控进程 + 两个协议接缝：ACP 接成品 Agent，MCP 把画布变成 Agent 的工具", 21, MUTED)
 
 # ── ① 渲染层 ───────────────────────────────────────────

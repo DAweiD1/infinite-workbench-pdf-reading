@@ -557,7 +557,7 @@ function activateDoc(win, id) {
   app.board.activeCardId = card.id;
   bringToFront(win);
   updateWindowChrome(win);
-  document.title = card.name + ' · 大画布 PDF 工作台';
+  document.title = card.name + ' · 无限工作台';
 
   // 选区属于上一份文档：切走就清掉，避免引用/高亮打到看不见的那一页
   if (app.selection && app.selection.cardId !== card.id) {
@@ -600,7 +600,7 @@ function closeWindow(win) {
   win.dispose();
   updateWindowChrome(win);
   updateEmptyState();
-  document.title = '大画布 PDF 工作台';
+  document.title = '无限工作台 · PDF 阅读';
   scheduleSave();
 }
 

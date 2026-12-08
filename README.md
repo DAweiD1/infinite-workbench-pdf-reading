@@ -1,6 +1,6 @@
-# 大画布 PDF 阅读工作台
+# 无限工作台 · PDF 阅读工作台
 
-**Freeform Workbench for PDF** — 在无限画布上平铺 PDF，划词、高亮、引用；提问时，AI 会「看一眼」当前画面再回答。
+**Infinite Workbench for PDF** — 在无限画布上平铺 PDF，划词、高亮、引用；提问时，AI 会「看一眼」当前画面再回答。
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Status: v0.1 alpha](https://img.shields.io/badge/status-v0.1%20alpha-orange.svg)
@@ -12,7 +12,7 @@
 
 ## English summary
 
-**Freeform Workbench for PDF** is an open-source desktop reading workspace. Open PDFs as tabs on the PDF window itself (the tab strip sits right above the page), lay several windows out side by side on a full-screen canvas, select text to copy, highlight or cite, and ask an AI that looks at the current tab **only when you send a message** — no screen-recording permission, no constant screenshots. It uses Electron 45 + PDF.js 6.5 and plain DOM (no UI framework), and works with any OpenAI-compatible endpoint (OpenAI, DeepSeek, Ollama, a proxy, …). macOS is tested; Windows and Linux should work but are untested. MIT licensed, v0.1 prototype — see the [roadmap](#项目规划与预期) below.
+**Infinite Workbench for PDF** is an open-source desktop reading workspace. Open PDFs as tabs on the PDF window itself (the tab strip sits right above the page), lay several windows out side by side on a full-screen canvas, select text to copy, highlight or cite, and ask an AI that looks at the current tab **only when you send a message** — no screen-recording permission, no constant screenshots. It uses Electron 45 + PDF.js 6.5 and plain DOM (no UI framework), and works with any OpenAI-compatible endpoint (OpenAI, DeepSeek, Ollama, a proxy, …). macOS is tested; Windows and Linux should work but are untested. MIT licensed, v0.1 prototype — see the [roadmap](#项目规划与预期) below.
 
 ---
 

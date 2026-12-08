@@ -143,7 +143,7 @@ async function createWindow() {
     minWidth: 900,
     minHeight: 600,
     backgroundColor: '#ffffff',
-    title: 'Canvas PDF Workbench',
+    title: '无限工作台 · PDF 阅读',
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

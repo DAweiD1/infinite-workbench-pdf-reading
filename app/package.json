@@ -2,7 +2,7 @@
   "name": "canvas-pdf-workbench",
   "version": "0.1.0",
   "private": true,
-  "description": "大画布 PDF 阅读工作台 v0.1：全屏画布平铺 PDF，划词高亮、引用，按需让 AI「看一眼」当前画面",
+  "description": "无限工作台 · PDF 阅读工作台 v0.1：全屏画布平铺 PDF，划词高亮、引用，按需让 AI「看一眼」当前画面",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
