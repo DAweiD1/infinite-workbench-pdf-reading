@@ -432,9 +432,10 @@ class Win {
     if (card) card.layoutPages();
   }
 
-  addDoc(card) {
+  addDoc(card, index = this.docs.length) {
     card.win = this;
-    this.docs.push(card);
+    const at = Math.max(0, Math.min(index, this.docs.length));
+    this.docs.splice(at, 0, card);
     // 新文档先藏起来，由 activateDoc 负责显示：一个窗口同一时刻只露出一份
     card.el.hidden = true;
     this.stage.appendChild(card.el);
@@ -612,12 +613,13 @@ function cycleDoc(dir) {
   activateDoc(win, next.id);
 }
 
-function moveDocToWindow(card, target) {
+function moveDocToWindow(card, target, index) {
   const from = card.win;
   if (!card || !target || target === from) return;
   const wasActive = from && from.activeId === card.id;
   if (from) from.removeDoc(card);
-  target.addDoc(card);
+  // index = 落在目标标签条第几个位置；不给就接在最后
+  target.addDoc(card, typeof index === 'number' ? index : target.docs.length);
   activateDoc(target, card.id);
   if (from && from.docs.length) {
     if (wasActive) activateDoc(from, from.docs[0].id);
@@ -627,6 +629,20 @@ function moveDocToWindow(card, target) {
   }
   updateEmptyState();
   scheduleSave();
+}
+
+/* 在同一个窗口的标签条里拖动 = 调整标签顺序（不动窗口、不切当前文档） */
+function reorderDoc(win, card, index) {
+  if (!win || win.disposed || !card) return false;
+  const from = win.docs.indexOf(card);
+  if (from < 0) return false;
+  const to = Math.max(0, Math.min(index, win.docs.length - 1));
+  if (to === from) return false;
+  win.docs.splice(from, 1);
+  win.docs.splice(to, 0, card);
+  renderWindowTabs(win);
+  scheduleSave();
+  return true;
 }
 
 function detachDoc(card, clientX, clientY) {
@@ -644,35 +660,157 @@ function detachDoc(card, clientX, clientY) {
 
 let lastTabDragAt = -1e9;
 
+/* 拖标签时跟着指针走的预览：上面是标签，下面是这份 PDF 当前那一页的缩略图，
+   这样从一扇窗口拖到另一扇时，拖的是「这份 PDF」而不只是一个名字。 */
+function buildTabDragPreview(card) {
+  const box = document.createElement('div');
+  box.className = 'tab-drag-preview';
+
+  const tab = document.createElement('div');
+  tab.className = 'tdp-tab';
+  const icon = document.createElement('span');
+  icon.className = 'tdp-icon';
+  icon.textContent = '▤';
+  const title = document.createElement('span');
+  title.className = 'tdp-title';
+  title.textContent = card.name;
+  tab.append(icon, title);
+  box.appendChild(tab);
+
+  // 优先用当前视口里正在看的那一页；没渲染过的后台标签，就先画占位、再补一张现渲的小图
+  const rendered = card.pages.filter((st) => st.rendered && st.canvas && st.canvas.width > 10 && st.canvas.height > 10);
+  const visibleIndex = card.visiblePages && card.visiblePages.size ? [...card.visiblePages][0] : -1;
+  const pageState = (card.pages[visibleIndex] && rendered.includes(card.pages[visibleIndex]) ? card.pages[visibleIndex] : null)
+    || rendered[0]
+    || null;
+  const aspect = pageState
+    ? (pageState.canvas.height / pageState.canvas.width) || 1.414
+    : (card.pageAspects[0] || 1.414);
+  const thumb = document.createElement('canvas');
+  thumb.width = 360; // 2× 宽，Retina 上不糊
+  thumb.height = Math.max(1, Math.round(thumb.width * Math.max(0.25, Math.min(aspect, 2.2))));
+  const ctx = thumb.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, thumb.width, thumb.height);
+  if (pageState) {
+    try { ctx.drawImage(pageState.canvas, 0, 0, thumb.width, thumb.height); } catch {}
+  } else {
+    ctx.fillStyle = '#f4f2ed';
+    ctx.fillRect(1, 1, thumb.width - 2, thumb.height - 2);
+    ctx.fillStyle = '#c9c3b6';
+    ctx.font = '64px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('▤', thumb.width / 2, thumb.height / 2);
+    if (card.pdf) {
+      (async () => {
+        try {
+          const page = await card.pdf.getPage(1);
+          const base = page.getViewport({ scale: 1 });
+          const viewport = page.getViewport({ scale: thumb.width / base.width });
+          const off = document.createElement('canvas');
+          off.width = Math.max(1, Math.round(viewport.width));
+          off.height = Math.max(1, Math.round(viewport.height));
+          await page.render({ canvasContext: off.getContext('2d'), viewport, canvas: off }).promise;
+          if (!thumb.isConnected) return;
+          const c2 = thumb.getContext('2d');
+          c2.fillStyle = '#fff';
+          c2.fillRect(0, 0, thumb.width, thumb.height);
+          c2.drawImage(off, 0, 0, thumb.width, thumb.height);
+        } catch {}
+      })();
+    }
+  }
+  box.appendChild(thumb);
+
+  const badge = document.createElement('div');
+  badge.className = 'tdp-badge';
+  badge.textContent = '拖到标签条里调整顺序';
+  box.appendChild(badge);
+  box._badge = badge;
+  document.body.appendChild(box);
+  return box;
+}
+
+/* 拖标签：
+   · 在同一个窗口的标签条里左右拖 = 调整标签顺序
+   · 拖到别的窗口的标签条上 = 并进那个窗口，并按插入位置排好
+   · 拖到空白画布 = 拆成一个新窗口
+   拖动过程中整页缩略图跟着指针走，标签条里会亮出插入位置。 */
 function startTabDrag(event, win, card) {
   if (event.button !== 0) return;
   const startX = event.clientX;
   const startY = event.clientY;
-  let ghost = null;
   let dragging = false;
-  let dropWin = null;
+  let preview = null;
+  let caret = null;
+  let targetWin = null;
+  let sorting = false;
 
-  const winAt = (x, y) => {
-    const hit = document.elementFromPoint(x, y);
-    const el = hit && hit.closest ? hit.closest('.win') : null;
-    if (!el || el === win.el) return null;
-    return winById(el.dataset.winId);
+  const tabsOf = (w) => [...w.listEl.querySelectorAll('.wtab')];
+
+  // 插入位置：数一数有多少个（除自己之外的）标签的中线在指针左边
+  const indexIn = (w, x) => {
+    let index = 0;
+    for (const el of tabsOf(w)) {
+      if (el.dataset.docId === card.id) continue;
+      const r = el.getBoundingClientRect();
+      if (x > r.left + r.width / 2) index++;
+    }
+    return index;
   };
-  // 拖到别的窗口上时，把那个窗口的标签条标出来，明确告诉用户「松手就并进来」
-  const setDropWin = (target) => {
-    if (target === dropWin) return;
-    if (dropWin) {
-      dropWin.el.classList.remove('drop-target', 'tab-drop');
-      if (dropWin.listEl) dropWin.listEl.querySelector('.wtab-drop-hint')?.remove();
+
+  const hoverAt = (x, y) => {
+    const hit = document.elementFromPoint(x, y);
+    if (!hit || !hit.closest) return null;
+    const winEl = hit.closest('.win');
+    if (!winEl) return null;
+    const target = winById(winEl.dataset.winId);
+    if (!target || target.disposed) return null;
+    // 标签条那一行（纵向放宽几像素，好落）
+    const strip = target.tabsBar.getBoundingClientRect();
+    const inStrip = Boolean(hit.closest('.win-tabs'))
+      || (y >= strip.top - 4 && y <= strip.bottom + 4 && x >= strip.left && x <= strip.right);
+    return { win: target, inStrip, index: inStrip ? indexIn(target, x) : null };
+  };
+
+  const setCaret = (w, index) => {
+    if (!w) {
+      if (caret) caret.remove();
+      return;
     }
-    dropWin = target;
-    if (dropWin) {
-      dropWin.el.classList.add('drop-target', 'tab-drop');
-      const hint = document.createElement('span');
-      hint.className = 'wtab-drop-hint';
-      hint.textContent = '松手并入';
-      dropWin.listEl.appendChild(hint);
+    if (!caret) {
+      caret = document.createElement('span');
+      caret.className = 'wtab-caret';
     }
+    const list = w.listEl;
+    if (caret.parentNode !== list) list.appendChild(caret);
+    const tabs = tabsOf(w).filter((el) => el.dataset.docId !== card.id);
+    const listRect = list.getBoundingClientRect();
+    let left;
+    if (!tabs.length) left = 6;
+    else if (index >= tabs.length) left = tabs[tabs.length - 1].getBoundingClientRect().right - listRect.left + 1;
+    else left = tabs[index].getBoundingClientRect().left - listRect.left - 2;
+    caret.style.left = Math.max(0, Math.min(left, list.clientWidth - 2)) + 'px';
+  };
+
+  const setTargetWin = (w) => {
+    if (targetWin === w) return;
+    if (targetWin) targetWin.el.classList.remove('drop-target', 'tab-drop');
+    targetWin = w;
+    if (targetWin) targetWin.el.classList.add('drop-target', 'tab-drop');
+  };
+
+  const placePreview = (x, y) => {
+    if (!preview) return;
+    const w = preview.offsetWidth || 176;
+    const h = preview.offsetHeight || 260;
+    let left = x + 16;
+    let top = y + 14;
+    if (left + w > innerWidth - 8) left = Math.max(8, x - w - 16);
+    if (top + h > innerHeight - 8) top = Math.max(8, innerHeight - 8 - h);
+    preview.style.left = left + 'px';
+    preview.style.top = top + 'px';
   };
 
   const onMove = (ev) => {
@@ -680,31 +818,47 @@ function startTabDrag(event, win, card) {
       if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 7) return;
       dragging = true;
       document.body.classList.add('tab-dragging');
-      ghost = document.createElement('div');
-      ghost.className = 'tab-ghost';
-      ghost.textContent = card.name;
-      document.body.appendChild(ghost);
+      preview = buildTabDragPreview(card);
     }
-    ghost.style.left = ev.clientX + 14 + 'px';
-    ghost.style.top = ev.clientY + 8 + 'px';
-    setDropWin(winAt(ev.clientX, ev.clientY));
+    placePreview(ev.clientX, ev.clientY);
+    const hover = hoverAt(ev.clientX, ev.clientY);
+    const isOther = Boolean(hover && hover.win !== win);
+    setTargetWin(isOther ? hover.win : null);
+    const isSorting = Boolean(hover && hover.win === win && hover.inStrip);
+    if (isSorting !== sorting) {
+      sorting = isSorting;
+      win.el.classList.toggle('tab-sorting', sorting);
+    }
+    if (hover && hover.inStrip) setCaret(hover.win, hover.index);
+    else setCaret(null);
+    if (preview && preview._badge) {
+      if (!hover) preview._badge.textContent = '空白处松手 = 拆成新窗口';
+      else if (isOther) preview._badge.textContent = hover.inStrip ? '松手并入，插到这里' : '松手并入这个窗口';
+      else preview._badge.textContent = hover.inStrip ? '松手调整标签顺序' : '拖到别的窗口标签条上可并入';
+    }
   };
+
   const onUp = (ev) => {
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onUp);
     if (!dragging) return;
     lastTabDragAt = performance.now();
     document.body.classList.remove('tab-dragging');
-    if (ghost) ghost.remove();
-    setDropWin(null);
-    const rect = win.el.getBoundingClientRect();
-    const inside = ev.clientX >= rect.left && ev.clientX <= rect.right
-      && ev.clientY >= rect.top && ev.clientY <= rect.bottom;
-    if (inside) return;
-    // 拖到另一个窗口（标签条所在的那一行）上 = 并进去；拖到空白画布 = 拆成新窗口
-    const target = winAt(ev.clientX, ev.clientY);
-    if (target) moveDocToWindow(card, target);
-    else detachDoc(card, ev.clientX, ev.clientY);
+    win.el.classList.remove('tab-sorting');
+    setTargetWin(null);
+    setCaret(null);
+    if (preview) preview.remove();
+    preview = null;
+    const hover = hoverAt(ev.clientX, ev.clientY);
+    if (hover) {
+      if (hover.win === win) {
+        if (hover.inStrip) reorderDoc(win, card, hover.index);
+      } else {
+        moveDocToWindow(card, hover.win, hover.inStrip ? hover.index : undefined);
+      }
+      return;
+    }
+    detachDoc(card, ev.clientX, ev.clientY);
   };
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
@@ -2859,6 +3013,28 @@ async function runSmoke() {
       && !app.board.windows.includes(winD)
       && winA.docs.length === docsABefore + 1
       && cardD.win === winA;
+
+    // 标签可以在标签条里拖动排序；拖动过程中整页缩略图跟着指针走
+    const orderBefore = winA.docs.map((d) => d.id);
+    const tabsNow = [...winA.listEl.querySelectorAll('.wtab')];
+    const movingTab = tabsNow[tabsNow.length - 1];
+    const movingRect = movingTab.getBoundingClientRect();
+    const firstRect = tabsNow[0].getBoundingClientRect();
+    movingTab.dispatchEvent(new PointerEvent('pointerdown', {
+      bubbles: true, button: 0, clientX: movingRect.left + 18, clientY: movingRect.top + 12,
+    }));
+    window.dispatchEvent(new PointerEvent('pointermove', {
+      bubbles: true, button: 0, clientX: firstRect.left + 4, clientY: firstRect.top + 12,
+    }));
+    tabTest.tabDragShowsPagePreview = Boolean(document.querySelector('.tab-drag-preview canvas'))
+      && Boolean(document.querySelector('.wtab-caret'));
+    window.dispatchEvent(new PointerEvent('pointerup', {
+      bubbles: true, button: 0, clientX: firstRect.left + 4, clientY: firstRect.top + 12,
+    }));
+    await sleep(160);
+    tabTest.reorderTabsInRow = winA.docs[0].id === orderBefore[orderBefore.length - 1]
+      && winA.docs.length === orderBefore.length
+      && !document.querySelector('.tab-drag-preview');
 
     const winC = createWindowAt({ x: 0, y: height + 40, w: 420, h: 320 });
     const tmp = await addDocToWindow(winC, { path: '', name: 'tmp.pdf', data: enCopy() });
