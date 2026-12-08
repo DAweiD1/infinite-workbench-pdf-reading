@@ -377,6 +377,21 @@ button.primary:hover { background: #2b3036; }
   opacity: 0.92;
 }
 body.tab-dragging { cursor: grabbing; user-select: none; }
+/* 拖着标签悬停在另一个窗口上：那个窗口的标签条亮起来，并提示「松手并入」 */
+.win.tab-drop .win-tabs { background: #dbe7fb; box-shadow: inset 0 -1px 0 #9db9e8; }
+.wtab-drop-hint {
+  flex: none;
+  align-self: center;
+  margin: 0 6px 2px 2px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(26, 86, 219, 0.12);
+  color: #1a56db;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+}
 
 /* ---------------- 文档视图（窗口里的一页） ---------------- */
 

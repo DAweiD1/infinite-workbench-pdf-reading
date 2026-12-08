@@ -650,6 +650,31 @@ function startTabDrag(event, win, card) {
   const startY = event.clientY;
   let ghost = null;
   let dragging = false;
+  let dropWin = null;
+
+  const winAt = (x, y) => {
+    const hit = document.elementFromPoint(x, y);
+    const el = hit && hit.closest ? hit.closest('.win') : null;
+    if (!el || el === win.el) return null;
+    return winById(el.dataset.winId);
+  };
+  // 拖到别的窗口上时，把那个窗口的标签条标出来，明确告诉用户「松手就并进来」
+  const setDropWin = (target) => {
+    if (target === dropWin) return;
+    if (dropWin) {
+      dropWin.el.classList.remove('drop-target', 'tab-drop');
+      if (dropWin.listEl) dropWin.listEl.querySelector('.wtab-drop-hint')?.remove();
+    }
+    dropWin = target;
+    if (dropWin) {
+      dropWin.el.classList.add('drop-target', 'tab-drop');
+      const hint = document.createElement('span');
+      hint.className = 'wtab-drop-hint';
+      hint.textContent = '松手并入';
+      dropWin.listEl.appendChild(hint);
+    }
+  };
+
   const onMove = (ev) => {
     if (!dragging) {
       if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 7) return;
@@ -662,6 +687,7 @@ function startTabDrag(event, win, card) {
     }
     ghost.style.left = ev.clientX + 14 + 'px';
     ghost.style.top = ev.clientY + 8 + 'px';
+    setDropWin(winAt(ev.clientX, ev.clientY));
   };
   const onUp = (ev) => {
     window.removeEventListener('pointermove', onMove);
@@ -670,19 +696,15 @@ function startTabDrag(event, win, card) {
     lastTabDragAt = performance.now();
     document.body.classList.remove('tab-dragging');
     if (ghost) ghost.remove();
+    setDropWin(null);
     const rect = win.el.getBoundingClientRect();
     const inside = ev.clientX >= rect.left && ev.clientX <= rect.right
       && ev.clientY >= rect.top && ev.clientY <= rect.bottom;
     if (inside) return;
-    // 拖到另一个窗口的标签条上 = 并进去；拖到空白画布 = 拆成新窗口
-    const hit = document.elementFromPoint(ev.clientX, ev.clientY);
-    const targetWinEl = hit && hit.closest ? hit.closest('.win') : null;
-    if (targetWinEl && targetWinEl !== win.el) {
-      const target = winById(targetWinEl.dataset.winId);
-      if (target) moveDocToWindow(card, target);
-    } else {
-      detachDoc(card, ev.clientX, ev.clientY);
-    }
+    // 拖到另一个窗口（标签条所在的那一行）上 = 并进去；拖到空白画布 = 拆成新窗口
+    const target = winAt(ev.clientX, ev.clientY);
+    if (target) moveDocToWindow(card, target);
+    else detachDoc(card, ev.clientX, ev.clientY);
   };
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
@@ -946,7 +968,9 @@ let panState = null;
 viewportEl.addEventListener('pointerdown', (event) => {
   noteInputActivity();
   if (event.button !== 0 && event.button !== 1) return;
-  if (event.target.closest('.card, #topbar, #chat, #sel-toolbar, #settings')) return;
+  // .win 里的一切（标签条、标签、状态条、文档页）都不归画布管；
+  // 否则拖标签时画布会跟着指针平移，窗口始终罩在指针下面，拖到别的窗口永远算「还在自己窗口里」。
+  if (event.target.closest('.win, #topbar, #chat, #sel-toolbar, #settings')) return;
   if (event.button === 0 && event.altKey) return;
   setActiveCard(null);
   markGesture();
@@ -2794,6 +2818,47 @@ async function runSmoke() {
     const spawned = app.board.windows[app.board.windows.length - 1];
     closeWindow(spawned);
     await sleep(80);
+
+    // 拖着标签时画布不能跟着平移：真实指针的 pointermove 会先落到 #viewport 上。
+    // 旧版把「按在标签上」也当成按在画布上，指针一动整块画布就跟着走，
+    // 源窗口永远罩在指针下面，于是拖到哪个窗口都算「还在自己窗口里」，拖不出去。
+    const viewBeforeTabDrag = JSON.stringify(app.view);
+    const tabEn = winA.listEl.querySelector('.wtab');
+    const trEn = tabEn.getBoundingClientRect();
+    tabEn.dispatchEvent(new PointerEvent('pointerdown', {
+      bubbles: true, button: 0, clientX: trEn.left + 18, clientY: trEn.top + 12,
+    }));
+    viewportEl.dispatchEvent(new PointerEvent('pointermove', {
+      bubbles: true, button: 0, clientX: trEn.left + 200, clientY: trEn.top + 60,
+    }));
+    viewportEl.dispatchEvent(new PointerEvent('pointerup', {
+      bubbles: true, button: 0, clientX: trEn.left + 200, clientY: trEn.top + 60,
+    }));
+    tabTest.tabDragDoesNotPanCanvas = JSON.stringify(app.view) === viewBeforeTabDrag;
+    await sleep(80);
+
+    // 把标签拖到另一个窗口的标签条上 = 并进那个窗口
+    const winD = createWindowAt({ x: width + 28, y: height + 40, w: 420, h: 320 });
+    const cardD = await addDocToWindow(winD, { path: '', name: 'merge-me.pdf', data: enCopy() });
+    await sleep(140);
+    const tabD = winD.listEl.querySelector('.wtab');
+    const trD = tabD.getBoundingClientRect();
+    const hostStrip = winA.el.querySelector('.win-tabs').getBoundingClientRect();
+    const docsABefore = winA.docs.length;
+    tabD.dispatchEvent(new PointerEvent('pointerdown', {
+      bubbles: true, button: 0, clientX: trD.left + 18, clientY: trD.top + 12,
+    }));
+    window.dispatchEvent(new PointerEvent('pointermove', {
+      bubbles: true, button: 0, clientX: hostStrip.left + 40, clientY: hostStrip.top + 16,
+    }));
+    window.dispatchEvent(new PointerEvent('pointerup', {
+      bubbles: true, button: 0, clientX: hostStrip.left + 40, clientY: hostStrip.top + 16,
+    }));
+    await sleep(260);
+    tabTest.dragTabOntoTargetTabs = !winD.el.isConnected
+      && !app.board.windows.includes(winD)
+      && winA.docs.length === docsABefore + 1
+      && cardD.win === winA;
 
     const winC = createWindowAt({ x: 0, y: height + 40, w: 420, h: 320 });
     const tmp = await addDocToWindow(winC, { path: '', name: 'tmp.pdf', data: enCopy() });
