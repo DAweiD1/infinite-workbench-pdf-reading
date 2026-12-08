@@ -12,13 +12,13 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/DAweiD1/freeform-workbench-for-pdf.git"
+    "url": "git+https://github.com/DAweiD1/infinite-workbench-pdf-reading.git"
   },
   "author": "DAweiD1",
   "license": "MIT",
-  "homepage": "https://github.com/DAweiD1/freeform-workbench-for-pdf#readme",
+  "homepage": "https://github.com/DAweiD1/infinite-workbench-pdf-reading#readme",
   "bugs": {
-    "url": "https://github.com/DAweiD1/freeform-workbench-for-pdf/issues"
+    "url": "https://github.com/DAweiD1/infinite-workbench-pdf-reading/issues"
   },
   "engines": {
     "node": ">=20"

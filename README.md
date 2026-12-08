@@ -59,8 +59,8 @@
 需要 **Node.js ≥ 20**。
 
 ```bash
-git clone https://github.com/DAweiD1/freeform-workbench-for-pdf.git
-cd freeform-workbench-for-pdf/app
+git clone https://github.com/DAweiD1/infinite-workbench-pdf-reading.git
+cd infinite-workbench-pdf-reading/app
 pnpm install        # 或 npm install，会下载 Electron 二进制（约 100MB）
 ./run.command       # 也可以：pnpm start / npx electron .
 ```
