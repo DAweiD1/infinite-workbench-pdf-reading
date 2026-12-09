@@ -17,9 +17,46 @@ const HIDDEN = process.argv.includes('--hidden');
 const BENCH = process.argv.includes('--bench-only');
 const HEAVY = process.argv.includes('--heavy');
 const ROOT = __dirname;
-// WB_DATA_DIR 只在开发/自测时用：换一个画布数据目录，避免测试覆盖真实 board.json
-const DATA_DIR = process.env.WB_DATA_DIR ? path.resolve(process.env.WB_DATA_DIR) : path.join(ROOT, '.data');
+const APP_NAME = '无限工作台';
+
+// 判断是不是在 .app 里跑：Electron 45 在本机实测 app.isPackaged 会误报 false
+// （从 …/Contents/MacOS/Electron 启动时），所以直接看代码路径，更可靠。
+const PACKAGED = /\.app\/Contents\/Resources\/[^/]+\/?$/.test(ROOT + '/');
+
+if (PACKAGED) {
+  // 打包态：userData 固定为 ~/Library/Application Support/无限工作台。
+  // 显式 setName + setPath，不依赖 app.name 的解析时机（菜单栏显示的也是这个名字）。
+  app.setName(APP_NAME);
+  app.setPath('userData', path.join(app.getPath('appData'), APP_NAME));
+} else {
+  // 开发态沿用改名前的 userData 目录，避免改 productName 后 localStorage 里的 AI 设置丢失。
+  app.setPath('userData', path.join(app.getPath('appData'), 'canvas-pdf-workbench'));
+}
+
+// WB_DATA_DIR 只在开发/自测时用：换一个画布数据目录，避免测试覆盖真实 board.json。
+// 打包成 .app 后 Resources 里是只读的，画布数据必须写到 userData（见 README「安装为桌面应用」）。
+const DATA_DIR = process.env.WB_DATA_DIR
+  ? path.resolve(process.env.WB_DATA_DIR)
+  : PACKAGED
+    ? path.join(app.getPath('userData'), 'data')
+    : path.join(ROOT, '.data');
 const BOARD_FILE = path.join(DATA_DIR, 'board.json');
+// 打包时会把开发机现有的 board.json 放进 seed/，打包版首次启动搬到 userData 里（只搬一次），
+// 这样换到 .app 打开时画布、窗口布局和高亮都还在。
+const SEED_BOARD = path.join(ROOT, 'seed', 'board.json');
+console.log('[app] packaged=%s isPackaged=%s name=%s data=%s', PACKAGED, app.isPackaged, app.name, DATA_DIR);
+
+function seedBoardIfNeeded() {
+  if (!PACKAGED || process.env.WB_DATA_DIR) return;
+  try {
+    if (fs.existsSync(BOARD_FILE) || !fs.existsSync(SEED_BOARD)) return;
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.copyFileSync(SEED_BOARD, BOARD_FILE);
+    console.log('[board] seeded from packaged development board:', BOARD_FILE);
+  } catch (err) {
+    console.error('[board] seed failed', err);
+  }
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -38,38 +75,52 @@ const MIME = {
   '.map': 'application/json; charset=utf-8',
 };
 
+// 页面走内置静态服务器（http://127.0.0.1:端口），localStorage 按 origin 隔离。
+// 端口如果每次随机，AI 设置 / 手势快捷键这些存在 localStorage 里的东西每次启动
+// 都会「消失」——所以优先用固定端口；被占用时才退回随机端口保证还能启动。
+const PREFERRED_PORT = 49321;
+
 function startStaticServer() {
-  return new Promise((resolve) => {
-    const server = http.createServer((req, res) => {
-      try {
-        const url = new URL(req.url, 'http://127.0.0.1');
-        let pathname = decodeURIComponent(url.pathname);
-        if (pathname === '/') pathname = '/renderer/index.html';
-        if (pathname.startsWith('/vendor/')) {
-          pathname = '/node_modules/pdfjs-dist/' + pathname.slice('/vendor/'.length);
-        }
-        const file = path.normalize(path.join(ROOT, pathname));
-        if (!file.startsWith(ROOT + path.sep) && file !== ROOT) {
-          res.writeHead(403).end('forbidden');
+  const handler = (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      let pathname = decodeURIComponent(url.pathname);
+      if (pathname === '/') pathname = '/renderer/index.html';
+      if (pathname.startsWith('/vendor/')) {
+        pathname = '/node_modules/pdfjs-dist/' + pathname.slice('/vendor/'.length);
+      }
+      const file = path.normalize(path.join(ROOT, pathname));
+      if (!file.startsWith(ROOT + path.sep) && file !== ROOT) {
+        res.writeHead(403).end('forbidden');
+        return;
+      }
+      fs.stat(file, (err, stat) => {
+        if (err || !stat.isFile()) {
+          res.writeHead(404).end('not found');
           return;
         }
-        fs.stat(file, (err, stat) => {
-          if (err || !stat.isFile()) {
-            res.writeHead(404).end('not found');
-            return;
-          }
-          const ext = path.extname(file).toLowerCase();
-          res.writeHead(200, {
-            'Content-Type': MIME[ext] || 'application/octet-stream',
-            'Cache-Control': 'no-store',
-          });
-          fs.createReadStream(file).pipe(res);
+        const ext = path.extname(file).toLowerCase();
+        res.writeHead(200, {
+          'Content-Type': MIME[ext] || 'application/octet-stream',
+          'Cache-Control': 'no-store',
         });
-      } catch (e) {
-        res.writeHead(500).end(String(e));
-      }
+        fs.createReadStream(file).pipe(res);
+      });
+    } catch (e) {
+      res.writeHead(500).end(String(e));
+    }
+  };
+  const listen = (port) => new Promise((resolve, reject) => {
+    const server = http.createServer(handler);
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      resolve(server);
     });
-    server.listen(0, '127.0.0.1', () => resolve(server));
+  });
+  return listen(PREFERRED_PORT).catch((err) => {
+    console.log(`[server] 端口 ${PREFERRED_PORT} 被占用（${err.code || err.message}），改用随机端口；本次启动的 AI 设置不会延续`);
+    return listen(0);
   });
 }
 
@@ -326,6 +377,7 @@ app.whenReady().then(async () => {
     console.log('[gpu] unavailable', String(err));
   }
   buildMenu();
+  seedBoardIfNeeded();
   await createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

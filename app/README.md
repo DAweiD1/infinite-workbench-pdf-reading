@@ -27,6 +27,21 @@ pnpm install        # 或 npm install
 
 > 环境里如果设置了 `ELECTRON_RUN_AS_NODE=1`，请先 `unset ELECTRON_RUN_AS_NODE`，否则 Electron 会以 Node 模式启动。
 
+### 打包成 macOS 桌面应用（不用再开终端）
+
+```bash
+pnpm install
+pnpm run dist                 # → app/dist/无限工作台.app
+open "dist/无限工作台.app"     # 双击效果
+```
+
+`tools/package-app.js` 不依赖 electron-builder、不联网：复制 `node_modules` 里已装好的 Electron.app，换上 `main.js` / `renderer` / `pdfjs-dist` / 示例文档和图标，改 `Info.plist`（名称、Bundle ID、版本、图标），最后做 **ad-hoc 签名**（本机自用足够）。把 `.app` 拖进「应用程序」文件夹后，就能从程序坞、Launchpad、聚焦搜索直接打开。
+
+- 输出位置可用 `--out` 改，例如直接装进当前用户的应用程序目录：`pnpm run dist -- --out ~/Applications`。
+- 仓库如果放在 iCloud 同步的「文稿」里，同步服务会给 `.app` 目录加 FinderInfo 扩展属性，`codesign --verify --strict` 会抱怨但签名本身有效、启动不受影响；要完全干净的产物就把输出目录放到同步区外。
+- 打包版的画布数据写在 `~/Library/Application Support/无限工作台/data/board.json`（`.app` 内部是只读的）；打包时会把开发机现有的 `app/.data/board.json` 放进 `seed/`，首次启动自动迁移一次。
+- 对外分发需要 Apple Developer ID 签名 + 公证，目前没有（见「已知限制」）。
+
 ## 已实现
 
 - **窗口 + 标签页**：每块 PDF 卡片是一个窗口，标签条就在页面正上方；一份 PDF 一个标签页，点标签在同一个窗口里换文档，窗口位置、大小、画布缩放都不动；每份文档各自记住滚动位置与内部缩放（详见[窗口与标签页](#窗口与标签页)）
@@ -96,7 +111,7 @@ pnpm install        # 或 npm install
 - **API Key**
 - **模型**：需要「附带当前画面」时，请填支持图片输入的视觉模型；否则取消勾选「附带当前画面」即可只用文字
 
-密钥保存在本机 localStorage，不上传。
+密钥保存在本机 localStorage，不上传。页面由内置静态服务器提供，端口优先固定为 `49321`（被占用时才退回随机端口），所以 origin 稳定，重开应用后 AI 设置和手势快捷键都还在。
 
 ## 性能
 
@@ -123,7 +138,7 @@ pnpm install        # 或 npm install
 - 窗口不会自动吸附对齐；并排读两份时要自己拖一下位置
 - 没有桌面壁纸层，是普通全屏窗口；没有多显示器
 - 没有全文搜索、翻译对照、笔记卡片
-- 没有签名/公证/自动更新
+- 只能打本机 ad-hoc 签名的 `.app`；没有 Developer ID 签名 / 公证 / 自动更新，给别人的 Mac 安装需要右键打开或自行签名
 
 ## 目录
 
@@ -136,9 +151,16 @@ app/
 │   ├── styles.css
 │   └── app.js           画布引擎、带标签页的 PDF 窗口、选区/高亮、对话、截图合成
 ├── samples/             两份对照示例 PDF（英文原版 + 中文翻译）
+├── build/
+│   ├── make-icon.py     程序化生成应用图标（Pillow）
+│   ├── icon.png         1024 图标源
+│   └── icon.icns        打包进 .app 的图标
+├── dist/                打包产物（git 忽略）：无限工作台.app
 ├── tools/
 │   ├── make_samples.py  生成示例 PDF（reportlab）
-│   └── mock-llm.js      本地 mock 模型，仅用于验证「带截图提问」链路
+│   ├── mock-llm.js      本地 mock 模型，仅用于验证「带截图提问」链路
+│   ├── package-app.js   打 macOS .app（复制 Electron + 换代码 + 改 Info.plist + ad-hoc 签名）
+│   └── verify-app.js    验收 .app：启动、页面、PDF 渲染、userData 持久化、退出
 └── .data/board.json     画布状态 v3（窗口 + 标签页 + 高亮，自动生成；旧版备份为 board.v2.json / board.v1.json）
 ```
 
@@ -151,6 +173,11 @@ app/
 node tools/mock-llm.js &
 node node_modules/electron/cli.js . --smoke
 # 截图输出：../assets/v0.1-smoke.png 和 ../assets/v0.1-viewshot.jpg
+
+# 打包 .app 并验收（隐藏窗口 + CDP，不需要录屏权限）：
+pnpm run dist && node tools/verify-app.js
+# 验收项：Info.plist / 图标 / 页面脚本 / PDF 渲染 / userData 持久化 / 正常退出
+# 截图输出：app/dist/verify.png
 ```
 
 > 冒烟模式不会写 `board.json`，可以放心在真实画布数据上跑；输出里的 `SMOKE_INFO.tabTest` / `ROUNDTRIP` 是窗口与标签页相关断言。

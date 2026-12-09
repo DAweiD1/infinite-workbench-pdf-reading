@@ -1,5 +1,6 @@
 {
   "name": "canvas-pdf-workbench",
+  "productName": "无限工作台",
   "version": "0.1.0",
   "private": true,
   "description": "无限工作台 · PDF 阅读工作台 v0.1：全屏画布平铺 PDF，划词高亮、引用，按需让 AI「看一眼」当前画面",
@@ -7,6 +8,7 @@
   "scripts": {
     "start": "electron .",
     "smoke": "electron . --smoke",
+    "dist": "node tools/package-app.js",
     "bench:input": "electron tools/bench-input.js",
     "probe:work": "electron tools/probe-work.js"
   },

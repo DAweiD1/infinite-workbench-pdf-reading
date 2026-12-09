@@ -5,3 +5,6 @@ node_modules/
 .cache/
 .home/
 *.log
+
+# 图标生成中间产物（make-icon.py 重新生成）
+icon.iconset/

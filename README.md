@@ -12,7 +12,7 @@
 
 ## English summary
 
-**Infinite Workbench for PDF** is an open-source desktop reading workspace. Open PDFs as tabs on the PDF window itself (the tab strip sits right above the page), lay several windows out side by side on a full-screen canvas, select text to copy, highlight or cite, and ask an AI that looks at the current tab **only when you send a message** — no screen-recording permission, no constant screenshots. It uses Electron 45 + PDF.js 6.5 and plain DOM (no UI framework), and works with any OpenAI-compatible endpoint (OpenAI, DeepSeek, Ollama, a proxy, …). macOS is tested; Windows and Linux should work but are untested. MIT licensed, v0.1 prototype — see the [roadmap](#项目规划与预期) below.
+**Infinite Workbench for PDF** is an open-source desktop reading workspace. Open PDFs as tabs on the PDF window itself (the tab strip sits right above the page), lay several windows out side by side on a full-screen canvas, select text to copy, highlight or cite, and ask an AI that looks at the current tab **only when you send a message** — no screen-recording permission, no constant screenshots. It uses Electron 45 + PDF.js 6.5 and plain DOM (no UI framework), and works with any OpenAI-compatible endpoint (OpenAI, DeepSeek, Ollama, a proxy, …). macOS is tested; Windows and Linux should work but are untested. A locally built, ad-hoc-signed macOS `.app` (and its Dock icon) is produced with `pnpm run dist` in `app/`. MIT licensed, v0.1 prototype — see the [roadmap](#项目规划与预期) below.
 
 ---
 
@@ -60,7 +60,25 @@
 
 完整的交互与性能细节见 [app/README.md](app/README.md)。
 
-## 快速运行
+## 安装为桌面应用（macOS）
+
+不想每次开终端跑 `run.command`？打包成本地 `.app` 之后，它就是一个普通 Mac 应用：双击启动、出现在程序坞（Dock），可以拖进「应用程序」，也能从 Launchpad / 聚焦搜索打开。
+
+```bash
+cd app
+pnpm install
+pnpm run dist          # 生成 app/dist/无限工作台.app（本机打包，不依赖 electron-builder）
+open "dist/无限工作台.app"
+```
+
+- 打包脚本直接用 `node_modules` 里已装好的 Electron，复制、换上应用代码和图标、改 `Info.plist`，再做 ad-hoc 签名，所以不需要联网（除了 `pnpm install` 下载 Electron 那一次）。
+- 本机打包出来的 `.app` 没有 quarantine 属性，双击就能开；从别处下载的 zip 才需要右键 → 打开。
+- 想让它常驻程序坞：启动后右键 Dock 图标 → 选项 → 在程序坞中保留；或把 `.app` 拖进「应用程序」文件夹。
+- 数据位置：`.app` 内部是只读的，打包版的画布状态写到 `~/Library/Application Support/无限工作台/data/board.json`。打包时会把开发机现有的 `app/.data/board.json` 一起放进包里，首次启动自动迁移一次，所以之前的画布、窗口布局和高亮能接着用。
+- 签名：脚本做的是 **ad-hoc 签名**，本机自用足够。要装到别人的 Mac 上，需要 Apple Developer ID 签名 + 公证（v1.0 计划）。
+- 开发时照旧：`./run.command`、`pnpm start`、`pnpm smoke` 都不受影响。
+
+## 快速运行（开发）
 
 需要 **Node.js ≥ 20**。
 
@@ -83,13 +101,13 @@ pnpm install        # 或 npm install，会下载 Electron 二进制（约 100MB
 - **API Key**
 - **模型**：需要「附带当前画面」时请填支持图片输入的视觉模型；否则取消勾选「附带当前画面」即可只用文字
 
-密钥只存在本机 `localStorage`，不上传、不进仓库。
+密钥只存在本机 `localStorage`，不上传、不进仓库。打包版的内置服务端口固定，重开应用后设置还在。
 
 ## 隐私
 
 - 只在**你按下发送**时截取当前白板视口并随请求发给模型；不提问时完全不截图。
 - 不需要系统录屏权限（不做实时观察）。
-- 高亮和画布状态只存本机 `app/.data/board.json`（已加入 `.gitignore`）。
+- 高亮和画布状态只存本机：开发版在 `app/.data/board.json`，打包版在 `~/Library/Application Support/无限工作台/data/board.json`（不进仓库）。
 
 ## 项目规划与预期
 
@@ -100,6 +118,8 @@ pnpm install        # 或 npm install，会下载 Electron 二进制（约 100MB
 ### v0.1 — 可运行原型（当前）
 
 上面「已实现」列出的能力全部可用，重点验证了画布手感、PDF 渲染与「按需看一眼」这一条 AI 链路。
+
+- **桌面应用（已完成）**：`pnpm run dist` 打出 ad-hoc 签名的 `无限工作台.app`，可以从程序坞 / Launchpad / 聚焦搜索直接打开，不再需要终端和 `run.command`（跨平台分发、Developer ID 签名与公证留给 v1.0）。
 
 ### v0.2 — 让它每天可用（下一步，约 2–3 个月）
 
@@ -136,7 +156,9 @@ pnpm install        # 或 npm install，会下载 Electron 二进制（约 100MB
 │   ├── preload.js           contextBridge 暴露的有限 API
 │   ├── renderer/            画布引擎、PDF 卡片、选区/高亮、对话、离屏合成
 │   ├── samples/             两份对照示例文档（英文原版 + 中文翻译）
-│   ├── tools/               示例 PDF 生成脚本、本地 mock 模型
+│   ├── build/               应用图标（make-icon.py → icon.icns）
+│   ├── dist/                打包产物（git 忽略）：无限工作台.app
+│   ├── tools/               示例 PDF 生成、本地 mock 模型、.app 打包与验收脚本
 │   └── README.md            交互、快捷键、性能与已知限制
 ├── assets/                  架构图与运行截图
 ├── THIRD_PARTY_NOTICES.md   第三方组件许可（Electron / Chromium / PDF.js）
@@ -151,6 +173,9 @@ cd app
 node tools/mock-llm.js &                         # 本地 mock 模型（带截图请求验证）
 node node_modules/electron/cli.js . --smoke      # 冒烟：开两块示例 PDF、加高亮、发带截图提问
 # 截图输出到 ../assets/v0.1-smoke.png 与 ../assets/v0.1-viewshot.jpg
+
+pnpm run dist && node tools/verify-app.js        # 打 .app，并按双击方式启动验收
+# 验收项：Info.plist / 图标 / 渲染 / PDF 恢复 / userData 持久化 / 正常退出，截图到 app/dist/verify.png
 ```
 
 示例 PDF 可重新生成：`python3 tools/make_samples.py`（需要 `reportlab`）。
