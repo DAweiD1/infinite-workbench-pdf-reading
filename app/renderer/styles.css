@@ -95,6 +95,20 @@ button.primary:hover { background: #2b3036; }
   z-index: 20;
   user-select: none;
 }
+
+.macos #topbar {
+  top: 8px;
+  left: 12px;
+  right: 12px;
+  min-height: 48px;
+  padding-left: 89px;
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 4px 16px rgba(16, 24, 40, 0.07);
+  -webkit-app-region: drag;
+}
+
+.macos #topbar button { -webkit-app-region: no-drag; }
+
 .topbar-gap { flex: 1; }
 .brand {
   display: flex;
@@ -117,16 +131,19 @@ button.primary:hover { background: #2b3036; }
 
 #topbar .actions { display: flex; gap: 8px; margin-left: 4px; }
 #gesture-pill {
+  flex: none;
+  width: 100px;
+  height: 28px;
   margin-left: 6px;
-  padding: 5px 11px;
+  padding: 0 11px;
   font-size: 11.5px;
-  color: #4b5563;
-  background: #f4f2ec;
-  border-color: #e4dfd3;
+  color: #fff;
+  background: #be1a31;
+  border-color: #be1a31;
   border-radius: 20px;
   white-space: nowrap;
 }
-#gesture-pill.canvas { color: #fff; background: #14171a; border-color: #14171a; }
+#gesture-pill.canvas { color: var(--ink); background: #fff; border-color: var(--line); }
 #gesture-pill:hover { filter: brightness(0.98); }
 
 #topbar .zoom {
@@ -140,6 +157,11 @@ button.primary:hover { background: #2b3036; }
 #topbar .zoom button { border: none; background: transparent; padding: 4px 8px; color: var(--muted); }
 #topbar .zoom button:hover { background: #f1f0ec; color: var(--ink); }
 #zoom-label { min-width: 42px; text-align: center; }
+
+@media (max-width: 980px) {
+  .macos #topbar { gap: 8px; }
+  .macos .brand .ver { display: none; }
+}
 
 #hint {
   position: fixed;

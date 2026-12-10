@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('workbench', {
   getAppPath: () => ipcRenderer.invoke('app:path'),
+  getVersion: () => ipcRenderer.invoke('app:version'),
   getGpuStatus: () => ipcRenderer.invoke('app:gpu-status'),
   reportBench: (result) => ipcRenderer.send('bench:result', result),
   openPdfDialog: () => ipcRenderer.invoke('pdf:open-dialog'),

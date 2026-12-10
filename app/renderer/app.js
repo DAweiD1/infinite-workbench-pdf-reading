@@ -31,6 +31,12 @@ const quoteBarEl = document.getElementById('quote-bar');
 const selToolbar = document.getElementById('sel-toolbar');
 const settingsEl = document.getElementById('settings');
 
+window.workbench?.getVersion?.().then((version) => {
+  const label = document.querySelector('.brand .ver');
+  label.textContent = `v${version}`;
+  label.hidden = false;
+}).catch((error) => console.warn('app version:', error));
+
 const DEFAULT_GESTURE_KEYS = { hold: 'Space', toggle: 'KeyC' };
 
 function loadGestureKeys() {
@@ -1038,13 +1044,11 @@ function updateGestureUI() {
   updateWheelListener();
   const pill = document.getElementById('gesture-pill');
   if (!pill) return;
-  let text;
-  if (app.holdCanvas) text = '手势：画布（按住）';
-  else if (app.canvasMode) text = '手势：画布（锁定）';
-  else text = '手势：PDF';
+  const workbenchMode = gesturesForCanvas();
+  const text = workbenchMode ? '手势：工作台' : '手势：PDF';
   if (pill.textContent !== text) pill.textContent = text;
-  pill.classList.toggle('canvas', app.canvasMode || app.holdCanvas);
-  pill.title = `当前手势模式已锁定：只有按 ${keyLabel(app.keys.toggle)}（不带修饰键）或点击此标签才能切换；选文字、复制（⌘/Ctrl+C）、滚动、拖动卡片等任何操作都不会改变模式。按住 ${keyLabel(app.keys.hold)} 可临时改用画布手势，松手恢复。快捷键可在设置里修改。`;
+  pill.classList.toggle('canvas', workbenchMode);
+  pill.title = `点击此按钮或单按 ${keyLabel(app.keys.toggle)} 切换手势。按住 ${keyLabel(app.keys.hold)} 可临时改用工作台手势，松手恢复。快捷键可在设置里修改。`;
 }
 
 /* 手势模式只允许「显式切换」：顶栏标签点击、切换快捷键。
@@ -1064,7 +1068,7 @@ function toggleGestureMode() {
   const changed = setGestureMode(app.canvasMode ? GESTURE_MODE.PDF : GESTURE_MODE.CANVAS);
   if (changed) {
     toast(app.canvasMode
-      ? '手势已切到画布：双指捏合/滑动作用于整个画布'
+      ? '手势已切到工作台，双指捏合或滑动作用于整个画布'
       : '手势已切回 PDF：双指操作作用于指针下的 PDF', 2400);
   }
 }
@@ -2115,9 +2119,9 @@ if (resetKeysBtn) {
 const gesturePill = document.getElementById('gesture-pill');
 if (gesturePill) {
   gesturePill.addEventListener('click', () => {
-    const from = app.canvasMode ? '画布' : 'PDF';
+    const from = app.canvasMode ? '工作台' : 'PDF';
     if (setGestureMode(app.canvasMode ? GESTURE_MODE.PDF : GESTURE_MODE.CANVAS)) {
-      toast(app.canvasMode ? `手势已从${from}切到画布` : `手势已从${from}切回 PDF`, 1600);
+      toast(app.canvasMode ? `手势已从${from}切到工作台` : `手势已从${from}切回 PDF`, 1600);
     }
   });
 }

@@ -3,7 +3,7 @@
 **Infinite Workbench for PDF** — 在无限画布上平铺 PDF，划词、高亮、引用；提问时，AI 会「看一眼」当前画面再回答。
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
-![Status: v0.1 alpha](https://img.shields.io/badge/status-v0.1%20alpha-orange.svg)
+![Status: v0.1.3 alpha](https://img.shields.io/badge/status-v0.1.3%20alpha-orange.svg)
 ![Electron 45](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white)
 ![PDF.js 6.5](https://img.shields.io/badge/PDF.js-6.5-E44D26.svg)
 ![Platform: macOS tested](https://img.shields.io/badge/platform-macOS%20%28tested%29-lightgrey.svg)
@@ -12,7 +12,7 @@
 
 ## English summary
 
-**Infinite Workbench for PDF** is an open-source desktop reading workspace. Open PDFs as tabs on the PDF window itself (the tab strip sits right above the page), lay several windows out side by side on a full-screen canvas, select text to copy, highlight or cite, and ask an AI that looks at the current tab **only when you send a message** — no screen-recording permission, no constant screenshots. It uses Electron 45 + PDF.js 6.5 and plain DOM (no UI framework), and works with any OpenAI-compatible endpoint (OpenAI, DeepSeek, Ollama, a proxy, …). macOS is tested; Windows and Linux should work but are untested. A locally built, ad-hoc-signed macOS `.app` (and its Dock icon) is produced with `pnpm run dist` in `app/`. MIT licensed, v0.1 prototype — see the [roadmap](#项目规划与预期) below.
+**Infinite Workbench for PDF** is an open-source desktop reading workspace. Open PDFs as tabs on the PDF window itself (the tab strip sits right above the page), lay several windows out side by side on a full-screen canvas, select text to copy, highlight or cite, and ask an AI that looks at the current tab **only when you send a message** — no screen-recording permission, no constant screenshots. It uses Electron 45 + PDF.js 6.5 and plain DOM (no UI framework), and works with any OpenAI-compatible endpoint (OpenAI, DeepSeek, Ollama, a proxy, …). macOS is tested; Windows and Linux should work but are untested. A locally built, ad-hoc-signed macOS `.app` (and its Dock icon) is produced with `pnpm run dist` in `app/`. MIT licensed, v0.1.3 prototype — see the [roadmap](#项目规划与预期) below.
 
 ---
 
@@ -46,13 +46,14 @@
   <img src="assets/architecture.png" alt="推荐架构图" width="860">
 </p>
 
-## v0.1 已实现
+## 已实现
 
+- **macOS 窗口**：从 v0.1.1 起，画布延伸到窗口上沿，关闭、最小化和全屏按钮与工作台工具栏同排。
 - **窗口自带标签页**：标签条长在 PDF 窗口的页面上沿，一份 PDF 一个标签页，点标签就在同一个窗口里换文档（窗口位置、大小不动）；标签可以在标签条里左右拖动**调整顺序**，拖到别的窗口即**并进去**（拖动时整页缩略图跟着指针走，标签条会亮出插入位置），拖出窗口放到空白画布即拆成并排窗口；`⌘O` / 标签条 `＋` 往当前窗口加标签页，`⌘W` / `Ctrl+Tab` 关闭与切换
 - **全屏白板**：触控板捏合缩放整个画面（以指针为锚点），双指平移
 - **两块 PDF 卡片**：拖拽移动、拖角调大小、卡片内向下连续滚动直到最后一页
 - **划词**：选中文字 → 复制 / 黄绿粉三色高亮 / 作为引用放进对话（带文档名和页码）
-- **手势模式锁定**：PDF / 画布手势只有显式切换（顶栏标签或 `C` 键，且必须不带 ⌘/Ctrl/Alt/Shift）才会改变；选文字、`⌘C` 复制、滚动、拖动卡片等任何操作都不会切换模式
+- **手势模式**：点击顶栏按钮或单按 `C` 可在红色「手势：PDF」和白色「手势：工作台」之间切换。选文字、`⌘C` 复制、滚动和拖动卡片时保持当前模式。
 - **按需「看画面」**：发送问题时把当前视口离屏合成为一张图（约 160KB、长边 1536px）随问题发出；不需要录屏权限，不提问完全不截图
 - **AI 对话**：兼容 OpenAI 格式的任意服务，流式输出
 - **持久化**：保存画布位置、缩放、每个窗口的位置大小与其中的标签页、各自滚动位置，高亮也存在本机，下次打开自动恢复；旧的 v2（顶栏标签页）/ v1（单画布）画布自动迁移成「一份 PDF 一个窗口」并备份
@@ -115,7 +116,7 @@ pnpm install        # 或 npm install，会下载 Electron 二进制（约 100MB
 
 **非目标**：不做 PDF 正文编辑、不做云同步与账号体系、不做通用白板与绘图、不替代 Acrobat。
 
-### v0.1 — 可运行原型（当前）
+### v0.1 系列 — 可运行原型（当前 v0.1.3）
 
 上面「已实现」列出的能力全部可用，重点验证了画布手感、PDF 渲染与「按需看一眼」这一条 AI 链路。
 

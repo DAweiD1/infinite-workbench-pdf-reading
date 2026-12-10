@@ -4,6 +4,7 @@ const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron')
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
+const { version: APP_VERSION } = require('./package.json');
 
 // 触控板手感：窗口失焦、被别的窗口遮住或闲置一会儿之后，Chromium 默认会把渲染
 // 和定时器降级（甚至把页面标成 hidden），回到窗口时就会「等一下才跟上」。
@@ -193,9 +194,13 @@ async function createWindow() {
     height: 1000,
     minWidth: 900,
     minHeight: 600,
-    backgroundColor: '#ffffff',
+    backgroundColor: '#fcfcfa',
     title: '无限工作台 · PDF 阅读',
     show: false,
+    ...(process.platform === 'darwin' ? {
+      titleBarStyle: 'hidden',
+      trafficLightPosition: { x: 25, y: 26 },
+    } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -266,6 +271,7 @@ async function createWindow() {
 // ---------------------------------------------------------------- IPC
 
 ipcMain.handle('app:path', async () => ROOT);
+ipcMain.handle('app:version', () => APP_VERSION);
 
 ipcMain.handle('app:gpu-status', async () => {
   let info = null;
